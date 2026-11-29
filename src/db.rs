@@ -9,7 +9,7 @@ pub async fn connect() -> PgPool {
     let pool = PgPoolOptions::new()
         .min_connections(5) // keep at least 5 open
         .max_connections(10)
-        .acquire_timeout(Duration::from_secs(10)) // Neon may be waking up
+        .acquire_timeout(Duration::from_secs(30)) // Neon may be waking up
         .connect(&url)
         .await
         .expect("failed to connect to the database");

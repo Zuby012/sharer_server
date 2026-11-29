@@ -9,6 +9,7 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 pub struct RegisterRequest {
     username: String,
+    nickname: Option<String>,
     first_name: String,
     last_name: String,
     phone: Option<String>,
@@ -31,6 +32,7 @@ pub async fn register_user(
     AppJson(body): AppJson<RegisterRequest>, // extract the JSON body
 ) -> Result<(StatusCode, Json<db::users::User>), ApiError> {
     let username = body.username.trim().to_lowercase(); // normalize username to lowercase
+    let nickname = clean(body.nickname); // optional display name
     let first_name = body.first_name.trim().to_string(); // trim whitespace from first name
     let last_name = body.last_name.trim().to_string(); // trim whitespace from last name
     let phone = clean(body.phone); // clean phone number
@@ -46,16 +48,27 @@ pub async fn register_user(
             "username must be 3-30 characters: letters, numbers or underscore".to_string(),
         ));
     }
+    // nickname is optional, but if provided, must be <= 50 characters
+    if let Some(n) = &nickname {
+        if n.chars().count() > 50 {
+            return Err(ApiError::BadRequest(
+                "nickname must be 50 characters or fewer".to_string(),
+            ));
+        }
+    }
+    // first and last name are required, but can be any length
     if first_name.is_empty() || last_name.is_empty() {
         return Err(ApiError::BadRequest(
             "first name and last name are required".to_string(),
         ));
     }
+    // phone and email are optional, but at least one must be provided
     if phone.is_none() && email.is_none() {
         return Err(ApiError::BadRequest(
             "provide a phone number or an email".to_string(),
         ));
     }
+    // validate phone and email formats if provided
     if let Some(p) = &phone {
         let valid = p.starts_with('+')
             && (8..=15).contains(&(p.len() - 1))
@@ -71,6 +84,15 @@ pub async fn register_user(
             return Err(ApiError::BadRequest("invalid email address".to_string()));
         }
     }
+    // validate date of birth if provided
+    if let Some(dob) = body.date_of_birth {
+        if dob > chrono::Utc::now().date_naive() {
+            return Err(ApiError::BadRequest(
+                "date of birth cannot be in the future".to_string(),
+            ));
+        }
+    }
+    // password must be at least 8 characters
     if body.password.len() < 8 {
         return Err(ApiError::BadRequest(
             "password must be at least 8 characters".to_string(),
@@ -89,19 +111,18 @@ pub async fn register_user(
     .map_err(|_| ApiError::Internal("could not hash password".to_string()))?
     .map_err(|_| ApiError::Internal("could not hash password".to_string()))?;
 
-    // ---- save to the database ----
-    match db::users::create(
-        &state.db,
-        &username,
-        &first_name,
-        &last_name,
-        phone.as_deref(),
-        email.as_deref(),
-        body.date_of_birth,
-        &hash,
-    )
-    .await
-    {
+    // ---- save the user and their password account (one transaction) ----
+    let new_user = db::users::NewUser {
+        username: &username,
+        nickname: nickname.as_deref(),
+        first_name: &first_name,
+        last_name: &last_name,
+        email: email.as_deref(),
+        phone: phone.as_deref(),
+        date_of_birth: body.date_of_birth,
+    };
+
+    match db::users::create_with_password(&state.db, new_user, &hash).await {
         Ok(user) => Ok((StatusCode::CREATED, Json(user))),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
             let msg = match e.constraint() {
