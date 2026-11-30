@@ -34,6 +34,5 @@ pub fn router() -> Router<AppState> {
                 .layer(GovernorLayer::new(login_limit).error_handler(rate_limit_error)),
         )
         .route("/logout", post(handlers::logout_user))
-        .route("/password/change", put(handlers::change_password))
         .route("/password/reset", put(handlers::reset_password))
 }

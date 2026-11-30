@@ -130,12 +130,24 @@ pub async fn register_user(
     };
 
     match db::users::create_with_password(&state.db, new_user, &hash).await {
-        Ok(user) => Ok((StatusCode::CREATED, Json(user))),
+        Ok(user) => {
+            tracing::info!("new user registered: {}", user.username);
+            Ok((StatusCode::CREATED, Json(user)))
+        }
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
             let msg = match e.constraint() {
-                Some("users_phone_key") => "phone number already registered",
-                Some("users_email_key") => "email already registered",
-                _ => "username already taken",
+                Some("users_phone_key") => {
+                    tracing::error!("create user failed: {e}");
+                    "phone number already registered"
+                }
+                Some("users_email_key") => {
+                    tracing::error!("create user failed: {e}");
+                    "email already registered"
+                }
+                _ => {
+                    tracing::error!("create user failed: {e}");
+                    "username already taken"
+                }
             };
             Err(ApiError::Conflict(msg.to_string()))
         }
@@ -180,6 +192,7 @@ pub async fn login_user(
 ) -> Result<Json<LoginResponse>, ApiError> {
     let identifier = body.identifier.trim().to_lowercase();
     if identifier.is_empty() || body.password.is_empty() {
+        tracing::error!("login failed: identifier or password is empty");
         return Err(ApiError::BadRequest(
             "identifier and password are required".to_string(),
         ));
@@ -187,7 +200,15 @@ pub async fn login_user(
 
     // ---- 1. find the user's password account ----
     let credential = db::users::find_credential(&state.db, &identifier)
-        .await?
+        .await
+        .map_err(|e| {
+            tracing::error!(
+                "LOGIN FAILED {}: user {} failed to log in: invalid identifier",
+                e,
+                identifier
+            );
+            ApiError::Unauthorized("invalid credentials".to_string())
+        })?
         .ok_or_else(invalid_credentials)?;
 
     // ---- 2. verify the password (CPU heavy, so off the async threads) ----
@@ -203,6 +224,10 @@ pub async fn login_user(
     .map_err(|_| ApiError::Internal("password check failed".to_string()))?;
 
     if !password_ok {
+        tracing::error!(
+            "user {} failed to log in: invalid password",
+            credential.user_id
+        );
         return Err(invalid_credentials());
     }
 
@@ -229,8 +254,12 @@ pub async fn login_user(
 
     // ---- 5. create the short-lived JWT access token ----
     let access_token = tokens::create_access_token(&state.jwt_secret, user.id, session_id)
-        .map_err(|e| ApiError::Internal(format!("could not create access token: {e}")))?;
+        .map_err(|e| {
+            tracing::error!("could not create access token: {e}");
+            ApiError::Internal(format!("could not create access token: {e}"))
+        })?;
 
+    tracing::info!("user {} logged in", user.id);
     Ok(Json(LoginResponse {
         user,
         access_token,
@@ -242,10 +271,6 @@ pub async fn login_user(
 
 pub async fn logout_user() {
     //Implementation for user logout
-}
-
-pub async fn change_password() {
-    //Implimentation of change password
 }
 
 pub async fn reset_password() {

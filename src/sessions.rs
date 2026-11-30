@@ -1,4 +1,4 @@
-
+use crate::error::ApiError;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -12,7 +12,7 @@ pub async fn create(
     device_name: Option<&str>,
     user_agent: Option<&str>,
     expires_at: DateTime<Utc>,
-) -> Result<Uuid, sqlx::Error> {
+) -> Result<Uuid, ApiError> {
     let row = sqlx::query!(
         r#"INSERT INTO sessions (user_id, token_hash, device_name, user_agent, expires_at)
            VALUES ($1, $2, $3, $4, $5)
@@ -24,7 +24,11 @@ pub async fn create(
         expires_at
     )
     .fetch_one(pool)
-    .await?;
+    .await
+    .map_err(|e| {
+        tracing::error!("create session failed: {e}");
+        ApiError::Internal("could not create session".to_string())
+    })?;
 
     Ok(row.id)
 }
