@@ -244,10 +244,6 @@ pub async fn logout_user() {
     //Implementation for user logout
 }
 
-pub async fn username_availabel() {
-    //Implimentation for user name avaiabiity
-}
-
 pub async fn change_password() {
     //Implimentation of change password
 }

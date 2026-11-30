@@ -2,9 +2,12 @@ mod apis;
 mod db;
 mod error;
 mod extractors;
+mod rate_limit;
+mod sessions;
 mod state;
 mod tokens;
-mod sessions;
+
+use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() {
@@ -16,5 +19,10 @@ async fn main() {
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
     tracing::info!("Sharer server listening on port 3000");
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .unwrap();
 }
