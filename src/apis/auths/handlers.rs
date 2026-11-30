@@ -1,11 +1,18 @@
-use crate::{db, error::ApiError, extractors::AppJson, state::AppState};
-use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
-use axum::{Json, extract::State, http::StatusCode};
-use chrono::NaiveDate;
+use crate::{db, error::ApiError, extractors::AppJson, sessions, state::AppState, tokens};
+use argon2::{
+    Argon2, PasswordHasher, PasswordVerifier,
+    password_hash::{PasswordHash, SaltString},
+};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode, header::USER_AGENT},
+};
+use chrono::{Duration, NaiveDate, Utc};
 use rand_core::OsRng;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-//users registration data types
+//Registration requestdata types
 #[derive(Deserialize)]
 pub struct RegisterRequest {
     username: String,
@@ -140,8 +147,97 @@ pub async fn register_user(
 }
 //#############################################################################################################################
 
-pub async fn login_user() {
-    //Impementation for user login
+//Login request data types
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    identifier: String, // username, email or phone number
+    password: String,
+    device_name: Option<String>, // e.g. "Zuby's Pixel 8" (optional)
+}
+
+//Login response data types
+#[derive(Serialize)]
+pub struct LoginResponse {
+    user: db::users::User,
+    access_token: String,
+    refresh_token: String,
+    token_type: &'static str,
+    expires_in: i64, // access token lifetime in seconds
+}
+
+// one message for every login failure, so attackers can't tell
+// whether the username/email/phone exists
+fn invalid_credentials() -> ApiError {
+    ApiError::Unauthorized("invalid credentials".to_string())
+}
+
+//##############################################################################################################################################################################
+///Users login handler.
+pub async fn login_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AppJson(body): AppJson<LoginRequest>,
+) -> Result<Json<LoginResponse>, ApiError> {
+    let identifier = body.identifier.trim().to_lowercase();
+    if identifier.is_empty() || body.password.is_empty() {
+        return Err(ApiError::BadRequest(
+            "identifier and password are required".to_string(),
+        ));
+    }
+
+    // ---- 1. find the user's password account ----
+    let credential = db::users::find_credential(&state.db, &identifier)
+        .await?
+        .ok_or_else(invalid_credentials)?;
+
+    // ---- 2. verify the password (CPU heavy, so off the async threads) ----
+    let password = body.password;
+    let stored_hash = credential.password_hash;
+    let password_ok = tokio::task::spawn_blocking(move || match PasswordHash::new(&stored_hash) {
+        Ok(parsed) => Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok(),
+        Err(_) => false,
+    })
+    .await
+    .map_err(|_| ApiError::Internal("password check failed".to_string()))?;
+
+    if !password_ok {
+        return Err(invalid_credentials());
+    }
+
+    // ---- 3. load the user ----
+    let user = db::users::find_by_id(&state.db, credential.user_id)
+        .await?
+        .ok_or_else(invalid_credentials)?;
+
+    // ---- 4. create the session (stores only the HASH of the refresh token) ----
+    let (refresh_token, token_hash) = tokens::new_refresh_token();
+    let device_name = clean(body.device_name);
+    let user_agent = headers.get(USER_AGENT).and_then(|v| v.to_str().ok());
+    let expires_at = Utc::now() + Duration::days(tokens::SESSION_DAYS);
+
+    let session_id = sessions::create(
+        &state.db,
+        user.id,
+        &token_hash,
+        device_name.as_deref(),
+        user_agent,
+        expires_at,
+    )
+    .await?;
+
+    // ---- 5. create the short-lived JWT access token ----
+    let access_token = tokens::create_access_token(&state.jwt_secret, user.id, session_id)
+        .map_err(|e| ApiError::Internal(format!("could not create access token: {e}")))?;
+
+    Ok(Json(LoginResponse {
+        user,
+        access_token,
+        refresh_token,
+        token_type: "Bearer",
+        expires_in: tokens::ACCESS_TOKEN_MINUTES * 60,
+    }))
 }
 
 pub async fn logout_user() {

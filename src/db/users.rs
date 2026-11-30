@@ -73,3 +73,43 @@ pub async fn create_with_password(
     tx.commit().await?;
     Ok(user)
 }
+
+/// What login needs: which user matched, and their stored password hash.
+pub struct Credential {
+    pub user_id: Uuid,
+    pub password_hash: String,
+}
+
+/// Finds an active user by username, email OR phone, together with the hash of their password account.
+/// Returns None if there is no such user.
+pub async fn find_credential(
+    pool: &PgPool,
+    identifier: &str,
+) -> Result<Option<Credential>, sqlx::Error> {
+    sqlx::query_as!(
+        Credential,
+        r#"SELECT u.id AS user_id, a.password_hash AS "password_hash!"
+           FROM users u
+           JOIN accounts a ON a.user_id = u.id AND a.provider_id = 'credential'
+           WHERE u.deleted_at IS NULL
+             AND (u.username = $1 OR u.email = $1 OR u.phone = $1)"#,
+        identifier
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Loads one active (not soft-deleted) user by id.
+pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>, sqlx::Error> {
+    sqlx::query_as!(
+        User,
+        r#"SELECT id, username, nickname, first_name, last_name, email, phone,
+                  email_verified, phone_verified, date_of_birth, image,
+                  created_at, updated_at
+           FROM users
+           WHERE id = $1 AND deleted_at IS NULL"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
+}
