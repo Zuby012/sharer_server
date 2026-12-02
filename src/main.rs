@@ -3,9 +3,9 @@ mod db;
 mod error;
 mod extractors;
 mod rate_limit;
-mod sessions;
 mod state;
 mod tokens;
+mod validation;
 
 use std::net::SocketAddr;
 
@@ -17,8 +17,8 @@ async fn main() {
     let state = state::AppState::new().await;
     let app = apis::router().with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
-    tracing::info!("Sharer server listening on port 3000");
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
+    tracing::info!("Sharer server listening on port 8080");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

@@ -1,4 +1,4 @@
-use crate::{db, error::ApiError, extractors::AppJson, sessions, state::AppState, tokens};
+use crate::{db, error::ApiError, extractors::AppJson, state::AppState, tokens, validation};
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
     password_hash::{PasswordHash, SaltString},
@@ -12,17 +12,19 @@ use chrono::{Duration, NaiveDate, Utc};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 
-//Registration requestdata types
 #[derive(Deserialize)]
 pub struct RegisterRequest {
+    // required
     username: String,
-    nickname: Option<String>,
-    first_name: String,
-    last_name: String,
-    phone: Option<String>,
-    email: Option<String>,
-    date_of_birth: Option<NaiveDate>,
     password: String,
+    // at least one of these two is required
+    email: Option<String>,
+    phone: Option<String>,
+    // optional
+    first_name: Option<String>,
+    last_name: Option<String>,
+    nickname: Option<String>,
+    date_of_birth: Option<NaiveDate>,
 }
 
 // turns "" or "   " into None so empty strings never hit the UNIQUE columns
@@ -38,72 +40,40 @@ pub async fn register_user(
     State(state): State<AppState>,           // extract the shared state
     AppJson(body): AppJson<RegisterRequest>, // extract the JSON body
 ) -> Result<(StatusCode, Json<db::users::User>), ApiError> {
-    let username = body.username.trim().to_lowercase(); // normalize username to lowercase
-    let nickname = clean(body.nickname); // optional display name
-    let first_name = body.first_name.trim().to_string(); // trim whitespace from first name
-    let last_name = body.last_name.trim().to_string(); // trim whitespace from last name
-    let phone = clean(body.phone); // clean phone number
-    let email = clean(body.email).map(|e| e.to_lowercase()); // clean useremail 
+    // ---- clean + validate (all the rules live in validation.rs) ----
+    let username = validation::username(&body.username)?;
+    validation::password(&body.password)?;
 
-    // ---- validation ----
-    if !(3..=30).contains(&username.len())
-        || !username
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    // `clean` turns "" into None; `.transpose()?` validates the value only if present
+    let email = clean(body.email)
+        .map(|e| validation::email(&e))
+        .transpose()?;
+    let phone = clean(body.phone)
+        .map(|p| validation::phone(&p))
+        .transpose()?;
+
+    if email.is_none() && phone.is_none() {
         return Err(ApiError::BadRequest(
-            "username must be 3-30 characters: letters, numbers or underscore".to_string(),
+            "provide an email or a phone number".to_string(),
         ));
     }
-    // nickname is optional, but if provided, must be <= 50 characters
-    if let Some(n) = &nickname {
-        if n.chars().count() > 50 {
-            return Err(ApiError::BadRequest(
-                "nickname must be 50 characters or fewer".to_string(),
-            ));
-        }
-    }
-    // first and last name are required, but can be any length
-    if first_name.is_empty() || last_name.is_empty() {
-        return Err(ApiError::BadRequest(
-            "first name and last name are required".to_string(),
-        ));
-    }
-    // phone and email are optional, but at least one must be provided
-    if phone.is_none() && email.is_none() {
-        return Err(ApiError::BadRequest(
-            "provide a phone number or an email".to_string(),
-        ));
-    }
-    // validate phone and email formats if provided
-    if let Some(p) = &phone {
-        let valid = p.starts_with('+')
-            && (8..=15).contains(&(p.len() - 1))
-            && p[1..].chars().all(|c| c.is_ascii_digit());
-        if !valid {
-            return Err(ApiError::BadRequest(
-                "phone must be in international format, e.g. +2348012345678".to_string(),
-            ));
-        }
-    }
-    if let Some(e) = &email {
-        if !e.contains('@') || e.len() < 5 {
-            return Err(ApiError::BadRequest("invalid email address".to_string()));
-        }
-    }
-    // validate date of birth if provided
+
+    let first_name = clean(body.first_name)
+        .map(|n| validation::name(&n, "first name"))
+        .transpose()?;
+    let last_name = clean(body.last_name)
+        .map(|n| validation::name(&n, "last name"))
+        .transpose()?;
+    let nickname = clean(body.nickname)
+        .map(|n| validation::nickname(&n))
+        .transpose()?;
+
     if let Some(dob) = body.date_of_birth {
-        if dob > chrono::Utc::now().date_naive() {
+        if dob > Utc::now().date_naive() {
             return Err(ApiError::BadRequest(
                 "date of birth cannot be in the future".to_string(),
             ));
         }
-    }
-    // password must be at least 8 characters
-    if body.password.len() < 8 {
-        return Err(ApiError::BadRequest(
-            "password must be at least 8 characters".to_string(),
-        ));
     }
 
     // ---- hash the password (CPU heavy, so off the async threads) ----
@@ -122,8 +92,8 @@ pub async fn register_user(
     let new_user = db::users::NewUser {
         username: &username,
         nickname: nickname.as_deref(),
-        first_name: &first_name,
-        last_name: &last_name,
+        first_name: first_name.as_deref(),
+        last_name: last_name.as_deref(),
         email: email.as_deref(),
         phone: phone.as_deref(),
         date_of_birth: body.date_of_birth,
@@ -136,19 +106,11 @@ pub async fn register_user(
         }
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
             let msg = match e.constraint() {
-                Some("users_phone_key") => {
-                    tracing::error!("create user failed: {e}");
-                    "phone number already registered"
-                }
-                Some("users_email_key") => {
-                    tracing::error!("create user failed: {e}");
-                    "email already registered"
-                }
-                _ => {
-                    tracing::error!("create user failed: {e}");
-                    "username already taken"
-                }
+                Some("users_phone_key") => "phone number already registered",
+                Some("users_email_key") => "email already registered",
+                _ => "username already taken",
             };
+            tracing::warn!("registration rejected: {msg}");
             Err(ApiError::Conflict(msg.to_string()))
         }
         Err(err) => {
@@ -192,7 +154,7 @@ pub async fn login_user(
 ) -> Result<Json<LoginResponse>, ApiError> {
     let identifier = body.identifier.trim().to_lowercase();
     if identifier.is_empty() || body.password.is_empty() {
-        tracing::error!("login failed: identifier or password is empty");
+        tracing::warn!("login failed: identifier or password is empty");
         return Err(ApiError::BadRequest(
             "identifier and password are required".to_string(),
         ));
@@ -200,16 +162,11 @@ pub async fn login_user(
 
     // ---- 1. find the user's password account ----
     let credential = db::users::find_credential(&state.db, &identifier)
-        .await
-        .map_err(|e| {
-            tracing::error!(
-                "LOGIN FAILED {}: user {} failed to log in: invalid identifier",
-                e,
-                identifier
-            );
-            ApiError::Unauthorized("invalid credentials".to_string())
-        })?
-        .ok_or_else(invalid_credentials)?;
+        .await?
+        .ok_or_else(|| {
+            tracing::warn!("login failed: no matching user");
+            invalid_credentials()
+        })?;
 
     // ---- 2. verify the password (CPU heavy, so off the async threads) ----
     let password = body.password;
@@ -224,7 +181,7 @@ pub async fn login_user(
     .map_err(|_| ApiError::Internal("password check failed".to_string()))?;
 
     if !password_ok {
-        tracing::error!(
+        tracing::warn!(
             "user {} failed to log in: invalid password",
             credential.user_id
         );
@@ -242,7 +199,7 @@ pub async fn login_user(
     let user_agent = headers.get(USER_AGENT).and_then(|v| v.to_str().ok());
     let expires_at = Utc::now() + Duration::days(tokens::SESSION_DAYS);
 
-    let session_id = sessions::create(
+    let session_id = db::sessions::create(
         &state.db,
         user.id,
         &token_hash,

@@ -41,7 +41,7 @@ impl IntoResponse for ApiError {
             ApiError::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Conflict(_) => StatusCode::CONFLICT,
             ApiError::Internal(e) => {
-                eprintln!("Internal error: {e}");
+                tracing::error!("Internal error: {e}");
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
