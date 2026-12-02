@@ -5,7 +5,7 @@ pub mod sessions;
 pub mod users;
 
 pub async fn connect() -> PgPool {
-    let url = std::env::var("DATABASE_URL_POOL").expect("DATABASE_URL must be set");
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
 
     let pool = PgPoolOptions::new()
         .min_connections(5) // keep at least 5 open
