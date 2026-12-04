@@ -18,6 +18,10 @@ pub struct User {
     pub image: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    pub banned_at: Option<DateTime<Utc>>,
+    pub banned_until: Option<DateTime<Utc>>,
+    pub ban_reason: Option<String>,
 }
 
 /// The data needed to create a user (already cleaned and validated).
@@ -46,14 +50,14 @@ pub async fn create_with_password(
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id, username, nickname, first_name, last_name, email, phone,
                      email_verified, phone_verified, date_of_birth, image,
-                     created_at, updated_at"#,
+                     created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason"#,
         new.username,
         new.nickname,
         new.first_name,
         new.last_name,
         new.email,
         new.phone,
-        new.date_of_birth
+        new.date_of_birth,
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -78,6 +82,15 @@ pub async fn create_with_password(
 pub struct Credential {
     pub user_id: Uuid,
     pub password_hash: String,
+    pub banned_at: Option<DateTime<Utc>>,
+    pub banned_until: Option<DateTime<Utc>>,
+}
+
+impl Credential {
+    /// Banned if a ban was set and it hasn't expired (no end date = permanent).
+    pub fn is_banned(&self) -> bool {
+        self.banned_at.is_some() && self.banned_until.is_none_or(|until| until > Utc::now())
+    }
 }
 
 /// Finds an active user by username, email OR phone, together with the hash of their password account.
@@ -88,7 +101,7 @@ pub async fn find_credential(
 ) -> Result<Option<Credential>, sqlx::Error> {
     sqlx::query_as!(
         Credential,
-        r#"SELECT u.id AS user_id, a.password_hash AS "password_hash!"
+        r#"SELECT u.id AS user_id, a.password_hash AS "password_hash!", u.banned_at, u.banned_until
            FROM users u
            JOIN accounts a ON a.user_id = u.id AND a.provider_id = 'credential'
            WHERE u.deleted_at IS NULL
@@ -105,7 +118,7 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>, sqlx::E
         User,
         r#"SELECT id, username, nickname, first_name, last_name, email, phone,
                   email_verified, phone_verified, date_of_birth, image,
-                  created_at, updated_at
+                  created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason
            FROM users
            WHERE id = $1 AND deleted_at IS NULL"#,
         id

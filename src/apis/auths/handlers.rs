@@ -1,4 +1,6 @@
-use crate::{db, error::ApiError, extractors::AppJson, state::AppState, tokens, validation};
+use crate::{
+    cookies, db, error::ApiError, extractors::AppJson, state::AppState, tokens, validation,
+};
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
     password_hash::{PasswordHash, SaltString},
@@ -6,7 +8,11 @@ use argon2::{
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, StatusCode, header::USER_AGENT},
+    http::{
+        HeaderMap, HeaderValue, StatusCode,
+        header::{SET_COOKIE, USER_AGENT},
+    },
+    response::{IntoResponse, Response},
 };
 use chrono::{Duration, NaiveDate, Utc};
 use rand_core::OsRng;
@@ -127,6 +133,7 @@ pub struct LoginRequest {
     identifier: String, // username, email or phone number
     password: String,
     device_name: Option<String>, // e.g. "Zuby's Pixel 8" (optional)
+    client: Option<String>,      // "web" = cookie; anything else = token in the JSON body
 }
 
 //Login response data types
@@ -134,7 +141,8 @@ pub struct LoginRequest {
 pub struct LoginResponse {
     user: db::users::User,
     access_token: String,
-    refresh_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<String>,
     token_type: &'static str,
     expires_in: i64, // access token lifetime in seconds
 }
@@ -151,7 +159,7 @@ pub async fn login_user(
     State(state): State<AppState>,
     headers: HeaderMap,
     AppJson(body): AppJson<LoginRequest>,
-) -> Result<Json<LoginResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let identifier = body.identifier.trim().to_lowercase();
     if identifier.is_empty() || body.password.is_empty() {
         tracing::warn!("login failed: identifier or password is empty");
@@ -167,6 +175,8 @@ pub async fn login_user(
             tracing::warn!("login failed: no matching user");
             invalid_credentials()
         })?;
+
+    let banned = credential.is_banned();
 
     // ---- 2. verify the password (CPU heavy, so off the async threads) ----
     let password = body.password;
@@ -186,6 +196,13 @@ pub async fn login_user(
             credential.user_id
         );
         return Err(invalid_credentials());
+    }
+
+    // ---- 2.5 check if the user is banned ----
+    if banned {
+        return Err(ApiError::Forbidden(
+            "this account has been suspended".to_string(),
+        ));
     }
 
     // ---- 3. load the user ----
@@ -216,14 +233,31 @@ pub async fn login_user(
             ApiError::Internal(format!("could not create access token: {e}"))
         })?;
 
+    let use_cookie = body.client.as_deref() == Some("web");
+
     tracing::info!("user {} logged in", user.id);
-    Ok(Json(LoginResponse {
+
+    let mut response = Json(LoginResponse {
         user,
         access_token,
-        refresh_token,
+        refresh_token: (!use_cookie).then(|| refresh_token.clone()),
         token_type: "Bearer",
         expires_in: tokens::ACCESS_TOKEN_MINUTES * 60,
-    }))
+    })
+    .into_response();
+
+    if use_cookie {
+        let max_age = tokens::SESSION_DAYS * 24 * 60 * 60;
+        let cookie = HeaderValue::from_str(&cookies::refresh_cookie(&refresh_token, max_age))
+            .map_err(|_| ApiError::Internal("could not build cookie".to_string()))?;
+        response.headers_mut().append(SET_COOKIE, cookie);
+    }
+
+    Ok(response)
+}
+
+pub async fn refresh_token() {
+    //Implementation for refreshing the token
 }
 
 pub async fn logout_user() {

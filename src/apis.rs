@@ -7,7 +7,7 @@ use axum::Router;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .nest("/api", auths::router())
+        .nest("/auth", auths::router())
         .merge(health::router())
-        .nest("/api", otp::router())
+        .nest("/auth/otp", otp::router())
 }
