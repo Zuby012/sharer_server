@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, username, nickname, first_name, last_name, email, phone,\n                  email_verified, phone_verified, date_of_birth, image,\n                  created_at, updated_at, deleted_at, banned_at, banned_until\n           FROM users\n           WHERE id = $1 AND deleted_at IS NULL",
+  "query": "INSERT INTO users (username, nickname, first_name, last_name, email, phone, date_of_birth)\n           VALUES ($1, $2, $3, $4, $5, $6, $7)\n           RETURNING id, username, nickname, first_name, last_name, email, phone,\n                     email_verified, phone_verified, date_of_birth, image,\n                     created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason",
   "describe": {
     "columns": [
       {
@@ -178,11 +178,28 @@
             "name": "banned_until"
           }
         }
+      },
+      {
+        "ordinal": 16,
+        "name": "ban_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "ban_reason"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Date"
       ]
     },
     "nullable": [
@@ -201,8 +218,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "5bb72e16238c098bb9486b06b0a007a7eadb34cb907f542369272cf421dd5019"
+  "hash": "1dd80e904cf5198326681c33b44b1cb82b93ff7b98193a381a84b6e5652866bf"
 }
