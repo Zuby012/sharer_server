@@ -256,13 +256,153 @@ pub async fn login_user(
     Ok(response)
 }
 
-pub async fn refresh_token() {
-    //Implementation for refreshing the token
+//##############################################################################################################################################################################
+//refresh token
+// Mobile apps send the token in the JSON body. Browsers send nothing:
+// the HttpOnly cookie travels automatically.
+#[derive(Deserialize)]
+pub struct RefreshRequest {
+    refresh_token: String,
 }
 
-pub async fn logout_user() {
-    //Implementation for user logout
+#[derive(Serialize)]
+pub struct RefreshResponse {
+    user: db::users::User,
+    access_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<String>,
+    token_type: &'static str,
+    expires_in: i64,
 }
+
+//##############################################################################################################################################################################
+///Refresh handler: swaps a valid refresh token for a new access token AND a new
+///refresh token (rotation). The old refresh token stops working immediately.
+pub async fn refresh_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<RefreshRequest>>,
+) -> Result<Response, ApiError> {
+    // ---- 1. where did the token come from? ----
+    // The cookie wins. The answer is sent back the same way the token arrived,
+    // so a browser never receives the refresh token in JSON
+    let (presented, from_cookie) = match cookies::read_refresh_cookie(&headers) {
+        Some(token) => (token, true),
+        None => match body {
+            Some(Json(b)) => (b.refresh_token, false),
+            None => {
+                return Err(ApiError::Unauthorized("refresh token required".to_string()));
+            }
+        },
+    };
+
+    // ---- 2. rotate the token (one atomic database query) ----
+    let old_hash = tokens::hash_token(&presented);
+    let (new_token, new_hash) = tokens::new_refresh_token();
+    let new_expires_at = Utc::now() + Duration::days(tokens::SESSION_DAYS);
+
+    let session = match db::sessions::rotate(&state.db, &old_hash, &new_hash, new_expires_at)
+        .await?
+    {
+        Some(session) => session,
+        None => {
+            // No active session matched. Is this a token we already replaced?
+            if let Some(user_id) = db::sessions::revoke_if_reused(&state.db, &old_hash).await? {
+                tracing::warn!("refresh token reuse detected: session revoked for user {user_id}");
+            }
+
+            let mut response =
+                ApiError::Unauthorized("invalid refresh token".to_string()).into_response();
+
+            //clears invalid refresh token cookie if it was sent in the request
+            if from_cookie {
+                let clear = HeaderValue::from_str(&cookies::clear_refresh_cookie())
+                    .map_err(|_| ApiError::Internal("could not build cookie".to_string()))?;
+                response.headers_mut().append(SET_COOKIE, clear);
+            }
+
+            return Ok(response);
+        }
+    };
+
+    let user = db::users::find_by_id(&state.db, session.user_id)
+        .await?
+        .ok_or_else(|| ApiError::Unauthorized("invalid refresh token".to_string()))?;
+
+    // ---- 3. new short-lived access token (same session id) ----
+    let access_token =
+        tokens::create_access_token(&state.jwt_secret, session.user_id, session.session_id)
+            .map_err(|e| ApiError::Internal(format!("could not create access token: {e}")))?;
+
+    // ---- 4. respond the same way the token arrived ----
+    let mut response = Json(RefreshResponse {
+        user,
+        access_token,
+        refresh_token: (!from_cookie).then(|| new_token.clone()),
+        token_type: "Bearer",
+        expires_in: tokens::ACCESS_TOKEN_MINUTES * 60,
+    })
+    .into_response();
+
+    if from_cookie {
+        let max_age = tokens::SESSION_DAYS * 24 * 60 * 60;
+        let cookie = HeaderValue::from_str(&cookies::refresh_cookie(&new_token, max_age))
+            .map_err(|_| ApiError::Internal("could not build cookie".to_string()))?;
+        response.headers_mut().append(SET_COOKIE, cookie);
+    }
+
+    tracing::info!(
+        "session {} refreshed for user {}",
+        session.session_id,
+        session.user_id
+    );
+    Ok(response)
+}
+
+//##############################################################################################################################################################################
+//logout request
+// Mobile apps send the refresh token in the body. Browsers send nothing:
+// the cookie travels automatically.
+#[derive(Deserialize)]
+pub struct LogoutRequest {
+    refresh_token: String,
+}
+
+//##############################################################################################################################################################################
+///Users logout handler: revokes the session that owns the refresh token and,
+///for browsers, clears the cookie.
+pub async fn logout_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<LogoutRequest>>,
+) -> Result<Response, ApiError> {
+    // ---- 1. find the refresh token (cookie first, then body) ----
+    let (presented, from_cookie) = match cookies::read_refresh_cookie(&headers) {
+        Some(token) => (Some(token), true),
+        None => (body.map(|Json(b)| b.refresh_token), false),
+    };
+
+    // ---- 2. revoke its session ----
+    // A database error returns 500 on purpose: the session is still active,
+    // so the client must know the logout did not happen and can retry.
+    if let Some(token) = presented {
+        let token_hash = tokens::hash_token(&token);
+        let revoked = db::sessions::revoke_by_token_hash(&state.db, &token_hash).await?;
+        tracing::info!("logout: {revoked} session(s) revoked");
+    }
+
+    // ---- 3. always answer 204 (logging out twice is not an error) ----
+    let mut response = StatusCode::NO_CONTENT.into_response();
+
+    if from_cookie {
+        let clear = HeaderValue::from_str(&cookies::clear_refresh_cookie())
+            .map_err(|_| ApiError::Internal("could not build cookie".to_string()))?;
+        response.headers_mut().append(SET_COOKIE, clear);
+    }
+
+    Ok(response)
+}
+//##############################################################################################################################################################################
 
 pub async fn reset_password() {
     //Implementation of reset password
