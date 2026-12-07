@@ -113,3 +113,33 @@ pub async fn revoke_by_token_hash(pool: &PgPool, token_hash: &str) -> Result<u64
 
     Ok(result.rows_affected())
 }
+
+/// An active session, looked up by its CURRENT refresh token hash.
+pub struct ActiveSession {
+    pub session_id: Uuid,
+    pub user_id: Uuid,
+}
+
+/// Finds the session for a refresh token WITHOUT changing anything.
+/// Only the current token counts (a replaced token does not match), and the
+/// session must be active: not revoked, not expired, user not deleted or banned.
+pub async fn find_active_by_token_hash(
+    pool: &PgPool,
+    token_hash: &str,
+) -> Result<Option<ActiveSession>, sqlx::Error> {
+    sqlx::query_as!(
+        ActiveSession,
+        r#"SELECT s.id AS "session_id!", s.user_id AS "user_id!"
+           FROM sessions s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = $1
+             AND s.revoked_at IS NULL
+             AND s.expires_at > now()
+             AND u.deleted_at IS NULL
+             AND NOT (u.banned_at IS NOT NULL
+                      AND (u.banned_until IS NULL OR u.banned_until > now()))"#,
+        token_hash
+    )
+    .fetch_optional(pool)
+    .await
+}

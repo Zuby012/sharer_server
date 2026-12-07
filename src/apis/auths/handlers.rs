@@ -403,6 +403,72 @@ pub async fn logout_user(
     Ok(response)
 }
 //##############################################################################################################################################################################
+//Access token refresh request data types
+// Mobile apps send the refresh token in the body. Browsers send nothing:
+// the HttpOnly cookie travels automatically.
+#[derive(Deserialize)]
+pub struct AccessTokenRequest {
+    refresh_token: String,
+}
+
+// Only an access token comes back, never a refresh token, so there is
+// nothing sensitive for a browser to receive in the JSON.
+#[derive(Serialize)]
+pub struct AccessTokenResponse {
+    user: db::users::User,
+    access_token: String,
+    token_type: &'static str,
+    expires_in: i64,
+}
+
+//##############################################################################################################################################################################
+///Access token refresh handler: checks the refresh token FIRST and, only if it
+///belongs to an active session, returns a new access token. The refresh token
+///itself is NOT rotated (use /refresh for rotation).
+pub async fn refresh_access_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<AccessTokenRequest>>,
+) -> Result<Json<AccessTokenResponse>, ApiError> {
+    // ---- 1. the refresh token comes from the cookie (web) or the body (mobile) ----
+    let presented = match cookies::read_refresh_cookie(&headers) {
+        Some(token) => token,
+        None => match body {
+            Some(Json(b)) => b.refresh_token,
+            None => {
+                return Err(ApiError::Unauthorized("refresh token required".to_string()));
+            }
+        },
+    };
+
+    // ---- 2. check the refresh token first ----
+    // It must be the CURRENT token of a session that is not revoked or expired,
+    // whose user is not deleted or banned.
+    let session =
+        db::sessions::find_active_by_token_hash(&state.db, &tokens::hash_token(&presented))
+            .await?
+            .ok_or_else(|| ApiError::Unauthorized("invalid refresh token".to_string()))?;
+
+    // ---- 2.5 load the user (same lookup login and /refresh use) ----
+    let user = db::users::find_by_id(&state.db, session.user_id)
+        .await?
+        .ok_or_else(|| ApiError::Unauthorized("invalid refresh token".to_string()))?;
+
+    // ---- 3. only now create the new access token ----
+    let access_token =
+        tokens::create_access_token(&state.jwt_secret, session.user_id, session.session_id)
+            .map_err(|e| ApiError::Internal(format!("could not create access token: {e}")))?;
+
+    tracing::info!("access token refreshed for user {}", user.id);
+
+    Ok(Json(AccessTokenResponse {
+        user,
+        access_token,
+        token_type: "Bearer",
+        expires_in: tokens::ACCESS_TOKEN_MINUTES * 60,
+    }))
+}
+//##############################################################################################################################################################################
 
 pub async fn reset_password() {
     //Implementation of reset password

@@ -1,4 +1,5 @@
 mod apis;
+mod auth_middleware;
 mod cookies;
 mod db;
 mod error;
@@ -16,7 +17,7 @@ async fn main() {
     tracing_subscriber::fmt::init();
 
     let state = state::AppState::new().await;
-    let app = apis::router().with_state(state);
+    let app = apis::router(state.clone()).with_state(state);
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
     tracing::info!("Sharer server listening on port 8080");
