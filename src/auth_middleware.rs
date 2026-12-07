@@ -8,18 +8,15 @@
 //!      only then is a new access token created, the request goes through,
 //!      and the new token is returned in the `x-new-access-token` header.
 
-use crate::{cookies, db, error::ApiError, state::AppState, tokens};
+use crate::{error::ApiError, state::AppState, tokens};
 use axum::{
     extract::{Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, header::AUTHORIZATION},
+    http::{HeaderMap, header::AUTHORIZATION},
     middleware::Next,
     response::Response,
 };
 use chrono::Utc;
 use uuid::Uuid;
-
-/// Response header that carries a renewed access token.
-pub const NEW_TOKEN_HEADER: &str = "x-new-access-token";
 
 /// The logged-in user. Handlers read it with `Extension<AuthUser>`.
 #[derive(Clone, Copy, Debug)]
