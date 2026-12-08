@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 argon2 = { version = "0.5", features = ["password-hash", "rand"] }
 axum = { version = "0.8.9", features = ["macros"] }
+axum-limit = "0.1"
 chrono = { version = "0.4.45", features = ["serde"] }
 dotenvy = "0.15.7"
 email_address = "0.2.10"
@@ -16,7 +17,6 @@ sha2 = "0.11.2"
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
-tower_governor = "0.8.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 uuid = { version = "1.29.3", features = ["serde"] }

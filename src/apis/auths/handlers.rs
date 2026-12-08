@@ -1,5 +1,10 @@
 use crate::{
-    cookies, db, error::ApiError, extractors::AppJson, state::AppState, tokens, validation,
+    cookies, db,
+    error::ApiError,
+    extractors::AppJson,
+    rate_limit::{LoginLimit, LogoutLimit, RefreshLimit, RegisterLimit},
+    state::AppState,
+    tokens, validation,
 };
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
@@ -44,6 +49,7 @@ fn clean(value: Option<String>) -> Option<String> {
 ///Users registration handler.
 pub async fn register_user(
     State(state): State<AppState>,           // extract the shared state
+    _limit: RegisterLimit,                   // extract the rate limit
     AppJson(body): AppJson<RegisterRequest>, // extract the JSON body
 ) -> Result<(StatusCode, Json<db::users::User>), ApiError> {
     // ---- clean + validate (all the rules live in validation.rs) ----
@@ -157,6 +163,7 @@ fn invalid_credentials() -> ApiError {
 ///Users login handler.
 pub async fn login_user(
     State(state): State<AppState>,
+    _limit: LoginLimit,
     headers: HeaderMap,
     AppJson(body): AppJson<LoginRequest>,
 ) -> Result<Response, ApiError> {
@@ -280,6 +287,7 @@ pub struct RefreshResponse {
 ///refresh token (rotation). The old refresh token stops working immediately.
 pub async fn refresh_token(
     State(state): State<AppState>,
+    _limit: RefreshLimit,
     headers: HeaderMap,
     body: Option<Json<RefreshRequest>>,
 ) -> Result<Response, ApiError> {
@@ -373,6 +381,7 @@ pub struct LogoutRequest {
 ///for browsers, clears the cookie.
 pub async fn logout_user(
     State(state): State<AppState>,
+    _limit: LogoutLimit,
     headers: HeaderMap,
     body: Option<Json<LogoutRequest>>,
 ) -> Result<Response, ApiError> {
