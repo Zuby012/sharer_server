@@ -1,14 +1,16 @@
 //! For every protected route:
 //!   1. the access token (JWT) must be present and correctly signed
-//!   2. if it has not expired, the request goes through as that user
-//!   3. if it HAS expired, the refresh token (cookie) is checked FIRST:
-//!        - it must match an active session (not revoked, not expired,
-//!          user not deleted or banned)
-//!        - that session must be the same one the expired token was issued for
-//!      only then is a new access token created, the request goes through,
-//!      and the new token is returned in the `x-new-access-token` header.
+//!   2. it must not have expired (if it has, the client renews it through
+//!      /api/auth/access-token, which checks the refresh token)
+//!   3. its session must STILL be active in the database: not revoked, not
+//!      expired, user not deleted or banned. This is what makes logout and
+//!      bans take effect immediately, not after the token's 15 minutes.
+//!
+//! The two 401 messages differ on purpose so clients can react correctly:
+//!   "access token expired"          -> call /api/auth/access-token and retry
+//!   "session is no longer active"   -> do NOT retry, send the user to login
 
-use crate::{error::ApiError, state::AppState, tokens};
+use crate::{db, error::ApiError, state::AppState, tokens};
 use axum::{
     extract::{Request, State},
     http::{HeaderMap, header::AUTHORIZATION},
@@ -49,12 +51,19 @@ pub async fn require_auth(
     let claims = tokens::decode_access_token(&state.jwt_secret, token)
         .map_err(|_| unauthorized("invalid access token"))?;
 
-    // ---- 2. expired: the client must renew it through /api/access-token ----
+    // ---- 2. expired: the client must renew it through /api/auth/access-token ----
     if claims.exp <= Utc::now().timestamp() {
         return Err(unauthorized("access token expired"));
     }
 
-    // ---- 3. let the request through as this user ----
+    // ---- 3. the session must still be active (one cheap indexed query) ----
+    // A database error returns 500 on purpose: failing closed is safer than
+    // letting a possibly revoked session through.
+    if !db::sessions::is_active(&state.db, claims.sid, claims.sub).await? {
+        return Err(unauthorized("session is no longer active"));
+    }
+
+    // ---- 4. let the request through as this user ----
     req.extensions_mut().insert(AuthUser {
         user_id: claims.sub,
         session_id: claims.sid,

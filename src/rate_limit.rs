@@ -25,7 +25,9 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use axum_limit::{Key, LimitPerMinute, LimitState, StorageKey};
+use axum_limit::{
+    Key, LimitPerMinute, LimitState, SlidingWindowLimit, SlidingWindowPolicy, StorageKey,
+};
 use std::{
     net::{IpAddr, SocketAddr},
     sync::OnceLock,
@@ -188,15 +190,21 @@ impl<const TAG: u8> StorageKey for IpKey<TAG> {
 //    refills at that many requests per minute. Tune the numbers freely.
 // =====================================================================
 
-pub type LoginLimit = LimitPerMinute<5, IpKey<1>>;
-pub type RegisterLimit = LimitPerMinute<5, IpKey<2>>;
+pub type LoginLimit = SlidingWindowLimit<5, 60_000, IpKey<1>>;
+pub type RegisterLimit = SlidingWindowLimit<5, 300_000, IpKey<2>>;
 pub type RefreshLimit = LimitPerMinute<10, IpKey<3>>;
-pub type OtpLimit = LimitPerMinute<3, IpKey<4>>;
+pub type OtpLimit = SlidingWindowLimit<3, 600_000, IpKey<4>>;
 pub type LogoutLimit = LimitPerMinute<10, IpKey<5>>;
 
 // All the limits share one in-memory store (kept in AppState). The TAG in
 // each key keeps their counters separate.
 impl<const TAG: u8> FromRef<AppState> for LimitState<IpKey<TAG>> {
+    fn from_ref(state: &AppState) -> Self {
+        LimitState::new(state.rate_limits.clone())
+    }
+}
+
+impl<const TAG: u8> FromRef<AppState> for LimitState<IpKey<TAG>, SlidingWindowPolicy> {
     fn from_ref(state: &AppState) -> Self {
         LimitState::new(state.rate_limits.clone())
     }

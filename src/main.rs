@@ -2,6 +2,7 @@ mod apis;
 mod auth_middleware;
 mod cookies;
 mod db;
+mod email;
 mod error;
 mod extractors;
 mod otp_code;
@@ -16,6 +17,13 @@ use std::net::SocketAddr;
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
+
+    match dotenvy::dotenv() {
+    Ok(_) => {}
+    Err(e) if e.not_found() => {} // no .env file, which is normal on Render
+    Err(e) => panic!("your .env file could not be read: {e}"),
+}
+
     tracing_subscriber::fmt::init();
 
     let state = state::AppState::new().await;

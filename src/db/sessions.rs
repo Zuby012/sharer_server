@@ -3,6 +3,11 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// How long (seconds) a just-replaced refresh token is still tolerated.
+/// Covers two tabs or requests refreshing with the same token at the same time.
+/// Outside this window, replaying an old token revokes the session.
+pub const ROTATION_GRACE_SECS: i64 = 10;
+
 /// Creates a session row for a logged-in device and returns its id.
 /// `token_hash` is the SHA-256 of the refresh token, never the token itself.
 pub async fn create(
@@ -33,7 +38,7 @@ pub async fn create(
     Ok(row.id)
 }
 
-/// The session that a refresh token belonged to, after rotation.
+/// The session that a refresh token belonged to.
 pub struct RotatedSession {
     pub session_id: Uuid,
     pub user_id: Uuid,
@@ -43,9 +48,9 @@ pub struct RotatedSession {
 ///
 /// It only succeeds if the old token matches an active session
 /// (not revoked, not expired) whose user is not deleted or banned.
-/// The old hash is kept in `previous_token_hash` so that a replay of the
-/// old token can be detected later. The expiry slides forward, so users
-/// who keep using the app stay logged in.
+/// The old hash is kept in `previous_token_hash` (and `rotated_at` records
+/// when) so that a replay of the old token can be detected later.
+/// The expiry slides forward, so users who keep using the app stay logged in.
 ///
 /// Returns None if no active session matches.
 pub async fn rotate(
@@ -59,7 +64,8 @@ pub async fn rotate(
         r#"UPDATE sessions s
            SET previous_token_hash = s.token_hash,
                token_hash = $2,
-               expires_at = $3
+               expires_at = $3,
+               rotated_at = now()
            FROM users u
            WHERE s.token_hash = $1
              AND u.id = s.user_id
@@ -77,8 +83,37 @@ pub async fn rotate(
     .await
 }
 
-/// Reuse detection. Call this when a refresh token matched no active session.
-/// Returns the user id if a session was revoked.
+/// Finds the session whose refresh token was replaced only moments ago
+/// (inside the grace window). This is the "two tabs at once" case: the
+/// caller loses the race but is NOT an attacker, so nothing is revoked.
+/// Changes nothing in the database.
+pub async fn find_recently_rotated(
+    pool: &PgPool,
+    token_hash: &str,
+) -> Result<Option<RotatedSession>, sqlx::Error> {
+    sqlx::query_as!(
+        RotatedSession,
+        r#"SELECT s.id AS "session_id!", s.user_id AS "user_id!"
+           FROM sessions s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.previous_token_hash = $1
+             AND s.rotated_at > now() - make_interval(secs => $2::float8)
+             AND s.revoked_at IS NULL
+             AND s.expires_at > now()
+             AND u.deleted_at IS NULL
+             AND NOT (u.banned_at IS NOT NULL
+                      AND (u.banned_until IS NULL OR u.banned_until > now()))"#,
+        token_hash,
+        ROTATION_GRACE_SECS as f64
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Reuse detection. Call this when a refresh token matched no active session
+/// and is NOT inside the grace window. Returns the user id if a session was
+/// revoked. Sessions rotated before `rotated_at` existed (NULL) count as
+/// outside the window.
 pub async fn revoke_if_reused(
     pool: &PgPool,
     token_hash: &str,
@@ -88,8 +123,11 @@ pub async fn revoke_if_reused(
            SET revoked_at = now()
            WHERE previous_token_hash = $1
              AND revoked_at IS NULL
+             AND (rotated_at IS NULL
+                  OR rotated_at <= now() - make_interval(secs => $2::float8))
            RETURNING user_id"#,
-        token_hash
+        token_hash,
+        ROTATION_GRACE_SECS as f64
     )
     .fetch_optional(pool)
     .await?;
@@ -142,4 +180,35 @@ pub async fn find_active_by_token_hash(
     )
     .fetch_optional(pool)
     .await
+}
+
+/// Is this session (taken from a valid access token) still usable right now?
+/// Not revoked, not expired, and its user not deleted or banned.
+/// Called on every protected request so logout, bans and deletions take
+/// effect immediately instead of waiting for the access token to expire.
+pub async fn is_active(
+    pool: &PgPool,
+    session_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let row = sqlx::query!(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM sessions s
+               JOIN users u ON u.id = s.user_id
+               WHERE s.id = $1
+                 AND s.user_id = $2
+                 AND s.revoked_at IS NULL
+                 AND s.expires_at > now()
+                 AND u.deleted_at IS NULL
+                 AND NOT (u.banned_at IS NOT NULL
+                          AND (u.banned_until IS NULL OR u.banned_until > now()))
+           ) AS "active!""#,
+        session_id,
+        user_id
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(row.active)
 }

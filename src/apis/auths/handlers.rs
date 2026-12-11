@@ -175,19 +175,22 @@ pub async fn login_user(
         ));
     }
 
-    // ---- 1. find the user's password account ----
-    let credential = db::users::find_credential(&state.db, &identifier)
-        .await?
-        .ok_or_else(|| {
-            tracing::warn!("login failed: no matching user");
-            invalid_credentials()
-        })?;
+    // ---- 1. look up the account (it is fine if there isn't one yet) ----
+    let credential = db::users::find_credential(&state.db, &identifier).await?;
 
-    let banned = credential.is_banned();
+    // ---- 2. ALWAYS verify a password, even when the user does not exist ----
+    // Without this, an unknown username would answer much faster than a wrong
+    // password, and anyone could use the response time to find out which
+    // usernames, emails and phone numbers are registered.
+    let (account, stored_hash) = match credential {
+        Some(c) => {
+            let banned = c.is_banned(); // read before the hash is moved out
+            (Some((c.user_id, banned)), c.password_hash)
+        }
+        None => (None, state.dummy_hash.clone()), // same cost as a real check
+    };
 
-    // ---- 2. verify the password (CPU heavy, so off the async threads) ----
     let password = body.password;
-    let stored_hash = credential.password_hash;
     let password_ok = tokio::task::spawn_blocking(move || match PasswordHash::new(&stored_hash) {
         Ok(parsed) => Argon2::default()
             .verify_password(password.as_bytes(), &parsed)
@@ -197,15 +200,20 @@ pub async fn login_user(
     .await
     .map_err(|_| ApiError::Internal("password check failed".to_string()))?;
 
-    if !password_ok {
-        tracing::warn!(
-            "user {} failed to log in: invalid password",
-            credential.user_id
-        );
-        return Err(invalid_credentials());
-    }
+    // the client always gets the same error; the log says which case it was
+    let (user_id, banned) = match (account, password_ok) {
+        (Some(account), true) => account,
+        (Some((user_id, _)), false) => {
+            tracing::warn!("user {user_id} failed to log in: invalid password");
+            return Err(invalid_credentials());
+        }
+        (None, _) => {
+            tracing::warn!("login failed: no matching user");
+            return Err(invalid_credentials());
+        }
+    };
 
-    // ---- 2.5 check if the user is banned ----
+    // ---- 2.5 check if the user is banned (only after the password is correct) ----
     if banned {
         return Err(ApiError::Forbidden(
             "this account has been suspended".to_string(),
@@ -213,7 +221,7 @@ pub async fn login_user(
     }
 
     // ---- 3. load the user ----
-    let user = db::users::find_by_id(&state.db, credential.user_id)
+    let user = db::users::find_by_id(&state.db, user_id)
         .await?
         .ok_or_else(invalid_credentials)?;
 
@@ -309,29 +317,56 @@ pub async fn refresh_token(
     let (new_token, new_hash) = tokens::new_refresh_token();
     let new_expires_at = Utc::now() + Duration::days(tokens::SESSION_DAYS);
 
-    let session = match db::sessions::rotate(&state.db, &old_hash, &new_hash, new_expires_at)
-        .await?
-    {
-        Some(session) => session,
-        None => {
-            // No active session matched. Is this a token we already replaced?
-            if let Some(user_id) = db::sessions::revoke_if_reused(&state.db, &old_hash).await? {
-                tracing::warn!("refresh token reuse detected: session revoked for user {user_id}");
+    // `rotated` is false when we lost a race and did NOT issue a new token
+    let (session, rotated) =
+        match db::sessions::rotate(&state.db, &old_hash, &new_hash, new_expires_at).await? {
+            Some(session) => (session, true),
+            None => {
+                // No active session matched the token. Was it replaced a moment ago?
+                if let Some(session) =
+                    db::sessions::find_recently_rotated(&state.db, &old_hash).await?
+                {
+                    if !from_cookie {
+                        // We cannot hand out the newer token (only its hash is stored).
+                        // The client already got it from the winning request and
+                        // should retry with that one.
+                        return Err(ApiError::Conflict(
+                            "refresh token was just replaced; use the newest one".to_string(),
+                        ));
+                    }
+                    // Browser: the winning request already set the new cookie in the
+                    // shared cookie jar. Just issue an access token, change nothing.
+                    tracing::info!(
+                        "concurrent refresh tolerated for session {}",
+                        session.session_id
+                    );
+                    (session, false)
+                } else {
+                    // Outside the window: a genuinely old token was replayed.
+                    if let Some(user_id) =
+                        db::sessions::revoke_if_reused(&state.db, &old_hash).await?
+                    {
+                        tracing::warn!(
+                            "refresh token reuse detected: session revoked for user {user_id}"
+                        );
+                    }
+
+                    let mut response =
+                        ApiError::Unauthorized("invalid refresh token".to_string()).into_response();
+
+                    //clears invalid refresh token cookie if it was sent in the request
+                    if from_cookie {
+                        let clear = HeaderValue::from_str(&cookies::clear_refresh_cookie())
+                            .map_err(|_| {
+                                ApiError::Internal("could not build cookie".to_string())
+                            })?;
+                        response.headers_mut().append(SET_COOKIE, clear);
+                    }
+
+                    return Ok(response);
+                }
             }
-
-            let mut response =
-                ApiError::Unauthorized("invalid refresh token".to_string()).into_response();
-
-            //clears invalid refresh token cookie if it was sent in the request
-            if from_cookie {
-                let clear = HeaderValue::from_str(&cookies::clear_refresh_cookie())
-                    .map_err(|_| ApiError::Internal("could not build cookie".to_string()))?;
-                response.headers_mut().append(SET_COOKIE, clear);
-            }
-
-            return Ok(response);
-        }
-    };
+        };
 
     let user = db::users::find_by_id(&state.db, session.user_id)
         .await?
@@ -352,7 +387,9 @@ pub async fn refresh_token(
     })
     .into_response();
 
-    if from_cookie {
+    // only set a cookie when we really rotated; a tolerated race keeps the
+    // cookie the winning request already set
+    if from_cookie && rotated {
         let max_age = tokens::SESSION_DAYS * 24 * 60 * 60;
         let cookie = HeaderValue::from_str(&cookies::refresh_cookie(&new_token, max_age))
             .map_err(|_| ApiError::Internal("could not build cookie".to_string()))?;
@@ -360,7 +397,7 @@ pub async fn refresh_token(
     }
 
     tracing::info!(
-        "session {} refreshed for user {}",
+        "session {} refreshed for user {} (rotated: {rotated})",
         session.session_id,
         session.user_id
     );

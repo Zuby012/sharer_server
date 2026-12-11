@@ -3,6 +3,7 @@ use std::time::Duration;
 
 pub mod sessions;
 pub mod users;
+pub mod verifications;
 
 pub async fn connect() -> PgPool {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
