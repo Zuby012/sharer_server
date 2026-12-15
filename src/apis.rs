@@ -8,7 +8,7 @@ use axum::{Router, middleware};
 
 pub fn router(state: AppState) -> Router<AppState> {
     let protected = Router::new()
-        .nest("/app", user::router())
+        .nest("/api/user", user::router())
         .nest("/api/otp", otp::router())
         .route_layer(middleware::from_fn_with_state(state, require_auth));
 

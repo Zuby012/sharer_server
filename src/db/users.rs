@@ -35,6 +35,32 @@ pub struct NewUser<'a> {
     pub date_of_birth: Option<NaiveDate>,
 }
 
+/// The small public profile a search returns. Never includes email, phone,
+/// date of birth, ban state, or any other internal column.
+#[derive(serde::Serialize)]
+pub struct UserSearchResult {
+    pub id: Uuid,
+    pub username: String,
+    pub nickname: Option<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub image: Option<String>,
+}
+
+/// A user profile as shown to OTHER logged-in users.
+/// Deliberately excludes email, phone, date_of_birth, ban state,
+/// deleted_at, updated_at and anything else private or internal.
+#[derive(Debug, serde::Serialize)]
+pub struct PublicProfile {
+    pub id: Uuid,
+    pub username: String,
+    pub nickname: Option<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub image: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
 /// Creates the user AND their password ("credential") account in one
 /// transaction, so a failure can never leave a user without a login method.
 pub async fn create_with_password(
@@ -130,6 +156,61 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>, sqlx::E
                   created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason
            FROM users
            WHERE id = $1 AND deleted_at IS NULL"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Searches active users by username (partial, case-insensitive) OR phone
+/// (exact, already normalised to E.164).
+///
+/// `username_pattern` must already be lowercased and wrapped as `%…%`
+/// with LIKE wildcards escaped — see `escape_like` in the handler.
+/// `phone_candidate` must be the E.164 form to match, or `None` when the
+/// query does not look like a phone number.
+pub async fn search(
+    pool: &PgPool,
+    username_pattern: &str,
+    phone_candidate: Option<&str>,
+    limit: i64,
+) -> Result<Vec<UserSearchResult>, sqlx::Error> {
+    sqlx::query_as!(
+        UserSearchResult,
+        r#"SELECT id, username, nickname, first_name, last_name, image
+           FROM users
+           WHERE deleted_at IS NULL
+             AND NOT (banned_at IS NOT NULL
+                      AND (banned_until IS NULL OR banned_until > now()))
+             AND (
+                 username ILIKE $1 ESCAPE '\'
+                 OR ($2::text IS NOT NULL AND phone = $2)
+             )
+           ORDER BY username ASC
+           LIMIT $3"#,
+        username_pattern,
+        phone_candidate,
+        limit,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Loads the public profile of an active user.
+/// Returns None for a missing, soft-deleted, or banned user — the caller
+/// answers all three with 404 so the response never reveals which case it is.
+pub async fn find_public_profile(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<PublicProfile>, sqlx::Error> {
+    sqlx::query_as!(
+        PublicProfile,
+        r#"SELECT id, username, nickname, first_name, last_name, image, created_at
+           FROM users
+           WHERE id = $1
+             AND deleted_at IS NULL
+             AND NOT (banned_at IS NOT NULL
+                      AND (banned_until IS NULL OR banned_until > now()))"#,
         id
     )
     .fetch_optional(pool)
