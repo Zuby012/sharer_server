@@ -41,6 +41,22 @@ use std::{
 #[derive(Clone, Copy, Debug)]
 pub struct ClientIp(pub IpAddr);
 
+/// The caller's IP address, when it can be identified, but never fails.
+/// Use it in handlers that should still work when the address is unknown
+pub struct OptionalClientIp(pub Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for OptionalClientIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let ip = ClientIp::from_request_parts(parts, state)
+            .await
+            .ok()
+            .map(|c| c.0);
+        Ok(OptionalClientIp(ip))
+    }
+}
+
 fn trusted_hops() -> usize {
     static HOPS: OnceLock<usize> = OnceLock::new();
     *HOPS.get_or_init(|| {

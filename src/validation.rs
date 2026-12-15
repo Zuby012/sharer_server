@@ -66,6 +66,16 @@ pub fn phone(raw: &str) -> Result<String, ApiError> {
     Ok(value)
 }
 
+pub fn normalize_phone_lookup(raw: &str) -> Option<String> {
+    let value: String = raw
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')'))
+        .collect();
+    let digits = value.strip_prefix('+')?;
+    let valid = (8..=15).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit());
+    valid.then_some(value)
+}
+
 /// First or last name: letters, hyphen and apostrophe only, must start
 /// with a letter, at most 50 characters.
 /// `is_alphabetic` accepts accented and non-Latin letters, so names

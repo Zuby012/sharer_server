@@ -2,7 +2,7 @@ use crate::{
     cookies, db,
     error::ApiError,
     extractors::AppJson,
-    rate_limit::{LoginLimit, LogoutLimit, RefreshLimit, RegisterLimit},
+    rate_limit::{LoginLimit, LogoutLimit, OptionalClientIp, RefreshLimit, RegisterLimit},
     state::AppState,
     tokens, validation,
 };
@@ -164,6 +164,7 @@ fn invalid_credentials() -> ApiError {
 pub async fn login_user(
     State(state): State<AppState>,
     _limit: LoginLimit,
+    OptionalClientIp(client_ip): OptionalClientIp,
     headers: HeaderMap,
     AppJson(body): AppJson<LoginRequest>,
 ) -> Result<Response, ApiError> {
@@ -175,19 +176,22 @@ pub async fn login_user(
         ));
     }
 
+    // Phones are stored in E.164 form ("+2348012345678") but users often
+    // type them with spaces or dashes. Normalize the input for the phone
+    // lookup only; username and email matching are unaffected.
+    let phone_candidate = validation::normalize_phone_lookup(&identifier);
+
     // ---- 1. look up the account (it is fine if there isn't one yet) ----
-    let credential = db::users::find_credential(&state.db, &identifier).await?;
+    let credential =
+        db::users::find_credential(&state.db, &identifier, phone_candidate.as_deref()).await?;
 
     // ---- 2. ALWAYS verify a password, even when the user does not exist ----
-    // Without this, an unknown username would answer much faster than a wrong
-    // password, and anyone could use the response time to find out which
-    // usernames, emails and phone numbers are registered.
     let (account, stored_hash) = match credential {
         Some(c) => {
-            let banned = c.is_banned(); // read before the hash is moved out
+            let banned = c.is_banned();
             (Some((c.user_id, banned)), c.password_hash)
         }
-        None => (None, state.dummy_hash.clone()), // same cost as a real check
+        None => (None, state.dummy_hash.clone()),
     };
 
     let password = body.password;
@@ -200,7 +204,6 @@ pub async fn login_user(
     .await
     .map_err(|_| ApiError::Internal("password check failed".to_string()))?;
 
-    // the client always gets the same error; the log says which case it was
     let (user_id, banned) = match (account, password_ok) {
         (Some(account), true) => account,
         (Some((user_id, _)), false) => {
@@ -229,6 +232,7 @@ pub async fn login_user(
     let (refresh_token, token_hash) = tokens::new_refresh_token();
     let device_name = clean(body.device_name);
     let user_agent = headers.get(USER_AGENT).and_then(|v| v.to_str().ok());
+    let ip_string = client_ip.map(|ip| ip.to_string());
     let expires_at = Utc::now() + Duration::days(tokens::SESSION_DAYS);
 
     let session_id = db::sessions::create(
@@ -237,6 +241,7 @@ pub async fn login_user(
         &token_hash,
         device_name.as_deref(),
         user_agent,
+        ip_string.as_deref(),
         expires_at,
     )
     .await?;

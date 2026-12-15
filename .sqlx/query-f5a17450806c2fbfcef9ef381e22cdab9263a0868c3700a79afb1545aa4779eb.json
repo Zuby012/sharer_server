@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM verifications\n           WHERE expires_at < now() - interval '24 hours'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f5a17450806c2fbfcef9ef381e22cdab9263a0868c3700a79afb1545aa4779eb"
+}

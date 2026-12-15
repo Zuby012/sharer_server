@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM users\n           WHERE deleted_at < now() - interval '30 days'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "990c8095aee136bb024b7317d5bac9289edc83b6bd5c5efe446c417f7b5d3d75"
+}

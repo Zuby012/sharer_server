@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions\n           SET revoked_at = now()\n           WHERE previous_token_hash = $1\n             AND revoked_at IS NULL\n             AND (rotated_at IS NULL\n                  OR rotated_at <= now() - make_interval(secs => $2::float8))\n           RETURNING user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "542176c2be6cc93a16cbe999aeecb8add54c4fe6b56d1cf9a8fb76296d9e6e98"
+}

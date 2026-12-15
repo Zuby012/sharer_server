@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n               EXTRACT(EPOCH FROM (now() - MAX(created_at)))::BIGINT AS seconds_since_last,\n               COUNT(*) FILTER (WHERE created_at > now() - interval '1 hour') AS \"sent_last_hour!\"\n           FROM verifications\n           WHERE identifier = $1 AND purpose = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seconds_since_last",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "sent_last_hour!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "a07eb39421a19aa46307a018be7669abd7bf03e33c13942011d2d5c345f99d87"
+}

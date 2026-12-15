@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE verifications\n           SET used_at = now()\n           WHERE identifier = $1 AND purpose = $2 AND used_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "114d32bbe9ac0259eacb695b6c2ef49dbc5ca8a0b76031ecc4bfcf8fbc4a9de2"
+}

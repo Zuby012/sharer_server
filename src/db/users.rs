@@ -95,9 +95,17 @@ impl Credential {
 
 /// Finds an active user by username, email OR phone, together with the hash of their password account.
 /// Returns None if there is no such user.
+///
+/// `identifier` must already be trimmed and lowercased (the login handler does
+/// this). `phone_candidate` is the phone-shaped form of `identifier` if one
+/// could be derived (see `validation::normalize_phone_lookup`), so logins like
+/// "+234 801 234 5678" match the stored "+2348012345678". When it is `None`,
+/// the lookup falls back to comparing `u.phone` against `identifier` directly,
+/// which simply won't match — no behaviour change for email/username logins.
 pub async fn find_credential(
     pool: &PgPool,
     identifier: &str,
+    phone_candidate: Option<&str>,
 ) -> Result<Option<Credential>, sqlx::Error> {
     sqlx::query_as!(
         Credential,
@@ -105,8 +113,9 @@ pub async fn find_credential(
            FROM users u
            JOIN accounts a ON a.user_id = u.id AND a.provider_id = 'credential'
            WHERE u.deleted_at IS NULL
-             AND (u.username = $1 OR u.email = $1 OR u.phone = $1)"#,
-        identifier
+             AND (u.username = $1 OR u.email = $1 OR u.phone = COALESCE($2::text, $1::text))"#,
+        identifier,
+        phone_candidate,
     )
     .fetch_optional(pool)
     .await
