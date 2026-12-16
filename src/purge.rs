@@ -45,11 +45,12 @@ struct PurgeStats {
     sessions: u64,
     verifications: u64,
     users: u64,
+    messages: u64,
 }
 
 impl PurgeStats {
     fn any(&self) -> bool {
-        self.sessions > 0 || self.verifications > 0 || self.users > 0
+        self.sessions > 0 || self.verifications > 0 || self.users > 0 || self.messages > 0
     }
 }
 
@@ -79,9 +80,15 @@ async fn run_once(pool: &PgPool) -> Result<PurgeStats, sqlx::Error> {
     .await?
     .rows_affected();
 
+    let messages = sqlx::query!("DELETE FROM messages WHERE expires_at < now()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+
     Ok(PurgeStats {
         sessions,
         verifications,
         users,
+        messages,
     })
 }

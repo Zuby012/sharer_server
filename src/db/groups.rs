@@ -39,3 +39,14 @@ pub async fn find_by_id(pool: &PgPool, group_id: Uuid) -> Result<Option<Group>, 
     .fetch_optional(pool)
     .await
 }
+
+/// All user ids belonging to a group, in no particular order.
+/// Used by the send handler to decide whether any member is offline.
+pub async fn members_of(pool: &PgPool, group_id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT user_id FROM group_members WHERE group_id = $1"#,
+        group_id
+    )
+    .fetch_all(pool)
+    .await
+}

@@ -2,6 +2,7 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::time::Duration;
 
 pub mod groups;
+pub mod messages;
 pub mod sessions;
 pub mod users;
 pub mod verifications;

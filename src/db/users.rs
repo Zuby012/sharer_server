@@ -50,7 +50,7 @@ pub struct UserSearchResult {
 /// A user profile as shown to OTHER logged-in users.
 /// Deliberately excludes email, phone, date_of_birth, ban state,
 /// deleted_at, updated_at and anything else private or internal.
-#[derive(Debug, serde::Serialize)]
+#[derive(serde::Serialize)]
 pub struct PublicProfile {
     pub id: Uuid,
     pub username: String,

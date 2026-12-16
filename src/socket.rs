@@ -119,6 +119,19 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
         session_id: claims.sid,
     });
 
+    state.user_connected(claims.sub);
+
+    // When the socket goes away, decrement. `SocketUser` in extensions lets us
+    // find the user_id without re-parsing the token.
+    let state_for_disconnect = state.clone();
+    let user_id = claims.sub;
+    socket.on_disconnect(async move |socket: SocketRef| {
+        if socket.extensions.get::<SocketUser>().is_some() {
+            state_for_disconnect.user_disconnected(user_id);
+        }
+        tracing::info!("socket disconnected: user {} socket {}", user_id, socket.id);
+    });
+
     socket.join(claims.sub.to_string());
 
     if let Ok(groups) = crate::db::groups::memberships_for_user(&state.db, claims.sub).await {
@@ -135,18 +148,15 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
 
     // ---- 4. Register event handlers ----
     socket.on("message:send", on_message_send);
-    socket.on_disconnect(async |socket: SocketRef| {
-        tracing::info!("socket disconnected: {}", socket.id);
-    });
 }
 
 async fn on_message_send(
     socket: SocketRef,
     Data(msg): Data<SendMessage>,
     ack: AckSender,
-    state: State<AppState>,
+    State(state): State<AppState>,
 ) {
-    // ---- 1. sender identity comes from the socket, never from the payload ----
+    // ---- 1. sender identity from the socket, never the payload ----
     let Some(user) = socket.extensions.get::<SocketUser>() else {
         ack.send(&serde_json::json!({ "ok": false, "error": "not authenticated" }))
             .ok();
@@ -160,7 +170,7 @@ async fn on_message_send(
         return;
     }
 
-    // ---- 3. load the sender once; both branches need their profile ----
+    // ---- 3. load the sender's profile ----
     let sender = match crate::db::users::find_by_id(&state.db, user.user_id).await {
         Ok(Some(u)) => u,
         Ok(None) => {
@@ -176,10 +186,19 @@ async fn on_message_send(
         }
     };
 
-    // ---- 4. dispatch on kind; each arm returns (incoming, room_to_emit_to) ----
-    let created_at = iso_now();
+    // ---- 4. dispatch on kind; each arm returns (incoming, room, recipient_opt, group_opt, members_opt) ----
+    // `members_opt` is Some(member ids) for group messages, None for direct.
+    // We need it later to decide whether anyone was offline.
+    let created_at = chrono::Utc::now();
+    let created_at_str = created_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
-    let (incoming, room) = match msg.kind.as_str() {
+    let (incoming, room, recipient_id, group_id, group_members): (
+        IncomingMessage,
+        String,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Vec<Uuid>>,
+    ) = match msg.kind.as_str() {
         "direct" => {
             let recipient = match Uuid::parse_str(&msg.to) {
                 Ok(id) if id != user.user_id => id,
@@ -193,7 +212,7 @@ async fn on_message_send(
             let incoming = IncomingMessage {
                 id: msg.id.clone(),
                 kind: "direct".to_string(),
-                chat: user.user_id.to_string(), // sender id
+                chat: user.user_id.to_string(),
                 chat_name: sender
                     .nickname
                     .clone()
@@ -201,11 +220,11 @@ async fn on_message_send(
                 chat_image: sender.image.clone(),
                 sender_id: user.user_id.to_string(),
                 body: msg.body.clone(),
-                image_url: None, // not carried by message:send yet
-                created_at: created_at.clone(),
+                image_url: None,
+                created_at: created_at_str.clone(),
             };
 
-            (incoming, recipient.to_string())
+            (incoming, recipient.to_string(), Some(recipient), None, None)
         }
 
         "group" => {
@@ -218,11 +237,18 @@ async fn on_message_send(
                 }
             };
 
-            // the server, not the client, decides who belongs to a group
-            if !crate::db::groups::is_member(&state.db, group_id, user.user_id)
-                .await
-                .unwrap_or(false)
-            {
+            // One query: load members, then check membership from the list
+            // (saves a round-trip compared to is_member() + members_of()).
+            let members = match crate::db::groups::members_of(&state.db, group_id).await {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::error!("group members lookup failed: {e}");
+                    ack.send(&serde_json::json!({ "ok": false, "error": "internal error" }))
+                        .ok();
+                    return;
+                }
+            };
+            if !members.contains(&user.user_id) {
                 ack.send(&serde_json::json!({
                     "ok": false,
                     "error": "not a member of this group"
@@ -239,7 +265,7 @@ async fn on_message_send(
                     return;
                 }
                 Err(e) => {
-                    tracing::error!("socket message send: group lookup failed: {e}");
+                    tracing::error!("group lookup failed: {e}");
                     ack.send(&serde_json::json!({ "ok": false, "error": "internal error" }))
                         .ok();
                     return;
@@ -249,16 +275,22 @@ async fn on_message_send(
             let incoming = IncomingMessage {
                 id: msg.id.clone(),
                 kind: "group".to_string(),
-                chat: group_id.to_string(), // group id
+                chat: group_id.to_string(),
                 chat_name: group.name.clone(),
                 chat_image: group.image.clone(),
                 sender_id: user.user_id.to_string(),
                 body: msg.body.clone(),
                 image_url: None,
-                created_at: created_at.clone(),
+                created_at: created_at_str.clone(),
             };
 
-            (incoming, format!("group:{group_id}"))
+            (
+                incoming,
+                format!("group:{group_id}"),
+                None,
+                Some(group_id),
+                Some(members),
+            )
         }
 
         other => {
@@ -271,13 +303,52 @@ async fn on_message_send(
         }
     };
 
-    // ---- 5. emit to the target room ----
+    // ---- 5. RELAY. This is the fast path and always runs. ----
     socket.to(room).emit("message:new", &incoming).await.ok();
 
-    // ---- 6. acknowledge success ----
+    // ---- 6. Decide whether anyone missed the relay. ----
+    // Direct: the recipient. Group: every member except the sender.
+    // If anyone is offline, we store so they can fetch on reconnect.
+    let should_store = match (&recipient_id, &group_members) {
+        (Some(recipient), None) => !state.is_user_online(*recipient),
+        (None, Some(members)) => members
+            .iter()
+            .filter(|id| **id != user.user_id)
+            .any(|id| !state.is_user_online(*id)),
+        _ => false, // unreachable
+    };
+
+    // ---- 7. Store only when needed. ----
+    if should_store {
+        if let Err(e) = crate::db::messages::insert(
+            &state.db,
+            &incoming.id,
+            &incoming.kind,
+            user.user_id,
+            recipient_id,
+            group_id,
+            &incoming.body,
+            incoming.image_url.as_deref(),
+            created_at,
+        )
+        .await
+        {
+            tracing::error!("failed to store offline message {}: {e}", incoming.id);
+            ack.send(&serde_json::json!({ "ok": false, "error": "could not store message" }))
+                .ok();
+            return;
+        }
+        tracing::info!(
+            "message {} stored for offline delivery (kind={})",
+            incoming.id,
+            incoming.kind
+        );
+    }
+
+    // ---- 8. Acknowledge success. Same shape in both cases. ----
     ack.send(&serde_json::json!({
         "ok": true,
-        "created_at": created_at
+        "created_at": created_at_str
     }))
     .ok();
 }

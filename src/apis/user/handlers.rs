@@ -87,6 +87,5 @@ pub async fn get_user_profile(
     let profile = db::users::find_public_profile(&state.db, user_id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    println!("profile: {:?}", profile);
     Ok(Json(profile))
 }
