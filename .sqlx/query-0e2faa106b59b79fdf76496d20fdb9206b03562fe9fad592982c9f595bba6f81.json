@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO message_status (id, sender_id, recipient_id, created_at)\n           VALUES ($1, $2, $3, $4)\n           ON CONFLICT (id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0e2faa106b59b79fdf76496d20fdb9206b03562fe9fad592982c9f595bba6f81"
+}

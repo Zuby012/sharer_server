@@ -25,6 +25,16 @@ pub struct SendMessage {
     pub body: String,
 }
 
+#[derive(Deserialize)]
+pub struct DeliveredPayload {
+    pub ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ViewedPayload {
+    pub ids: Vec<String>,
+}
+
 /// What goes out as `message:new` to the recipient.
 /// Adjust `IncomingMessage` to match types/chat.ts exactly.
 #[derive(Serialize)]
@@ -148,6 +158,8 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
 
     // ---- 4. Register event handlers ----
     socket.on("message:send", on_message_send);
+    socket.on("message:delivered", on_message_delivered);
+    socket.on("message:viewed", on_message_viewed);
 }
 
 async fn on_message_send(
@@ -303,22 +315,36 @@ async fn on_message_send(
         }
     };
 
-    // ---- 5. RELAY. This is the fast path and always runs. ----
-    socket.to(room).emit("message:new", &incoming).await.ok();
+    // ---- 5. Record 'sent' status for EVERY direct message. ----
+    // Group messages have no status tracking: they stay 'sent' locally.
+    if let Some(recipient) = recipient_id {
+        if let Err(e) = crate::db::message_status::insert_sent(
+            &state.db,
+            &incoming.id,
+            user.user_id,
+            recipient,
+            created_at,
+        )
+        .await
+        {
+            tracing::error!("failed to record status for {}: {e}", incoming.id);
+            ack.send(&serde_json::json!({ "ok": false, "error": "could not record status" }))
+                .ok();
+            return;
+        }
+    }
 
-    // ---- 6. Decide whether anyone missed the relay. ----
-    // Direct: the recipient. Group: every member except the sender.
-    // If anyone is offline, we store so they can fetch on reconnect.
+    // ---- 6. Store the BODY only if someone was offline. ----
+    // (Same logic you had before — unchanged.)
     let should_store = match (&recipient_id, &group_members) {
         (Some(recipient), None) => !state.is_user_online(*recipient),
         (None, Some(members)) => members
             .iter()
             .filter(|id| **id != user.user_id)
             .any(|id| !state.is_user_online(*id)),
-        _ => false, // unreachable
+        _ => false,
     };
 
-    // ---- 7. Store only when needed. ----
     if should_store {
         if let Err(e) = crate::db::messages::insert(
             &state.db,
@@ -333,7 +359,7 @@ async fn on_message_send(
         )
         .await
         {
-            tracing::error!("failed to store offline message {}: {e}", incoming.id);
+            tracing::error!("failed to store offline body {}: {e}", incoming.id);
             ack.send(&serde_json::json!({ "ok": false, "error": "could not store message" }))
                 .ok();
             return;
@@ -345,10 +371,87 @@ async fn on_message_send(
         );
     }
 
+    // ---- 7. RELAY. This is the fast path and always runs. ----
+    socket.to(room).emit("message:new", &incoming).await.ok();
+
     // ---- 8. Acknowledge success. Same shape in both cases. ----
     ack.send(&serde_json::json!({
         "ok": true,
         "created_at": created_at_str
     }))
     .ok();
+}
+
+/// B's client reports "I received these messages". Server updates
+/// status to 'delivered' and emits message:status to A's user room.
+async fn on_message_delivered(
+    socket: SocketRef,
+    Data(payload): Data<DeliveredPayload>,
+    State(state): State<AppState>,
+) {
+    let Some(user) = socket.extensions.get::<SocketUser>() else {
+        return;
+    };
+    if payload.ids.is_empty() {
+        return;
+    }
+
+    let updated = match crate::db::message_status::mark_delivered(
+        &state.db,
+        &payload.ids,
+        user.user_id,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::error!("mark_delivered failed: {e}");
+            return;
+        }
+    };
+
+    for (message_id, sender_id) in updated {
+        socket
+            .to(sender_id.to_string())
+            .emit(
+                "message:status",
+                &serde_json::json!({ "id": message_id, "status": "delivered" }),
+            )
+            .await
+            .ok();
+    }
+}
+
+/// B's client reports "the chat was open and I saw these messages".
+async fn on_message_viewed(
+    socket: SocketRef,
+    Data(payload): Data<ViewedPayload>,
+    State(state): State<AppState>,
+) {
+    let Some(user) = socket.extensions.get::<SocketUser>() else {
+        return;
+    };
+    if payload.ids.is_empty() {
+        return;
+    }
+
+    let updated =
+        match crate::db::message_status::mark_viewed(&state.db, &payload.ids, user.user_id).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!("mark_viewed failed: {e}");
+                return;
+            }
+        };
+
+    for (message_id, sender_id) in updated {
+        socket
+            .to(sender_id.to_string())
+            .emit(
+                "message:status",
+                &serde_json::json!({ "id": message_id, "status": "viewed" }),
+            )
+            .await
+            .ok();
+    }
 }

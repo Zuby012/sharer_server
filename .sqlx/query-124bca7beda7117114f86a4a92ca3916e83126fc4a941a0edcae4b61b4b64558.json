@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE message_status\n           SET status = 'viewed'\n           WHERE id = ANY($1::text[])\n             AND recipient_id = $2\n             AND status IN ('sent', 'delivered')\n           RETURNING id, sender_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "message_status",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sender_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "message_status",
+            "name": "sender_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "124bca7beda7117114f86a4a92ca3916e83126fc4a941a0edcae4b61b4b64558"
+}

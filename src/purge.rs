@@ -85,6 +85,10 @@ async fn run_once(pool: &PgPool) -> Result<PurgeStats, sqlx::Error> {
         .await?
         .rows_affected();
 
+    let _ = sqlx::query!("DELETE FROM message_status WHERE expires_at < now()")
+        .execute(pool)
+        .await?;
+
     Ok(PurgeStats {
         sessions,
         verifications,
