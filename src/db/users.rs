@@ -58,6 +58,8 @@ pub struct PublicProfile {
     pub first_name: Option<String>,
     pub last_name: Option<String>,
     pub image: Option<String>,
+    pub bio: Option<String>,
+    pub about: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -205,7 +207,8 @@ pub async fn find_public_profile(
 ) -> Result<Option<PublicProfile>, sqlx::Error> {
     sqlx::query_as!(
         PublicProfile,
-        r#"SELECT id, username, nickname, first_name, last_name, image, created_at
+        r#"SELECT id, username, nickname, first_name, last_name, image,
+                  bio, about, created_at
            FROM users
            WHERE id = $1
              AND deleted_at IS NULL

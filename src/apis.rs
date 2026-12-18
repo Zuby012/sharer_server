@@ -1,4 +1,5 @@
 mod auths;
+mod follow;
 mod health;
 mod messages;
 mod otp;
@@ -12,6 +13,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/api/user", user::router())
         .nest("/api/otp", otp::router())
         .nest("/api/messages", messages::router())
+        .nest("/api/follow", follow::router())
         .route_layer(middleware::from_fn_with_state(state, require_auth));
 
     Router::new()

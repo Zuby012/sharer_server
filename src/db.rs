@@ -1,6 +1,7 @@
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::time::Duration;
 
+pub mod follows;
 pub mod groups;
 pub mod message_status;
 pub mod messages;

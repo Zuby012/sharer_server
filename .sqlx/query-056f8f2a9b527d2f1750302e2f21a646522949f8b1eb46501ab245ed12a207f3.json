@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, username, nickname, first_name, last_name, image, created_at\n           FROM users\n           WHERE id = $1\n             AND deleted_at IS NULL\n             AND NOT (banned_at IS NOT NULL\n                      AND (banned_until IS NULL OR banned_until > now()))",
+  "query": "SELECT\n             u.id,\n             u.username,\n             u.nickname,\n             u.first_name,\n             u.last_name,\n             u.image,\n             EXISTS(\n                 SELECT 1 FROM follows\n                 WHERE follower_id = $4 AND followee_id = u.id\n             ) AS \"is_following!\",\n             f.created_at AS \"follow_created_at!\"\n           FROM follows f\n           JOIN users u ON u.id = f.followee_id\n           WHERE f.follower_id = $1\n             AND u.deleted_at IS NULL\n             AND (\n                 $2::timestamptz IS NULL\n                 OR f.created_at < $2\n                 OR (f.created_at = $2 AND f.followee_id < $3)\n             )\n           ORDER BY f.created_at DESC, f.followee_id DESC\n           LIMIT $5",
   "describe": {
     "columns": [
       {
@@ -71,11 +71,17 @@
       },
       {
         "ordinal": 6,
-        "name": "created_at",
+        "name": "is_following!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "follow_created_at!",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "follows",
             "name": "created_at"
           }
         }
@@ -83,7 +89,11 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Uuid",
+        "Int8"
       ]
     },
     "nullable": [
@@ -93,8 +103,9 @@
       true,
       true,
       true,
+      null,
       false
     ]
   },
-  "hash": "3e4ea42561e05968eac40df0217f2e399a63a6fe3c74a119e654dc1fc4b5271b"
+  "hash": "056f8f2a9b527d2f1750302e2f21a646522949f8b1eb46501ab245ed12a207f3"
 }
