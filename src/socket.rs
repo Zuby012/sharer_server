@@ -50,6 +50,13 @@ pub struct IncomingMessage {
     pub created_at: String, // ISO 8601 UTC
 }
 
+#[derive(Deserialize)]
+pub struct TypingPayload {
+    pub kind: String,   // "direct" | "group"
+    pub to: String,     // direct: recipient user id; group: group id
+    pub state: String,  // "start" | "stop"
+}
+
 /// Trusted user data attached to the socket at connect time.
 /// Handlers read this instead of trusting the client.
 #[derive(Clone, Copy, Debug)]
@@ -160,6 +167,7 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
     socket.on("message:send", on_message_send);
     socket.on("message:delivered", on_message_delivered);
     socket.on("message:viewed", on_message_viewed);
+    socket.on("typing", on_typing);
 }
 
 async fn on_message_send(
@@ -454,4 +462,75 @@ async fn on_message_viewed(
             .await
             .ok();
     }
+}
+
+/// Typing indicator relay.
+///
+/// Client → server:  { kind, to, state }
+/// Server → target:  { kind, chat, from, state }
+///
+/// Direct: chat = sender id, from = sender id. Emitted to the recipient's
+/// personal room only — the sender's own devices do NOT see it.
+///
+/// No ack, no storage, no read state. Fire-and-forget.
+async fn on_typing(
+    socket: SocketRef,
+    Data(payload): Data<TypingPayload>,
+    State(_state): State<AppState>,
+) {
+    // Sender identity comes from the socket, never from the payload.
+    let Some(user) = socket.extensions.get::<SocketUser>() else {
+        return;
+    };
+
+    // Only the two states the client emits are relayed. Anything else
+    // is dropped so a misbehaving client cannot push arbitrary strings
+    // at the recipient.
+    if payload.state != "start" && payload.state != "stop" {
+        return;
+    }
+
+    // Group typing: groups are disabled right now (see the group branch
+    // in `on_message_send`). Drop silently — no one can send a group
+    // message, so there is nothing to "type into". When the group feature
+    // returns, replace this `if` with the group arm below.
+    //
+    //     let group_id = Uuid::parse_str(&payload.to).ok()?;
+    //     let members = crate::db::groups::members_of(&state.db, group_id).await.ok()?;
+    //     if !members.contains(&user.user_id) { return; }
+    //     for member_id in members {
+    //         if member_id == user.user_id { continue; }
+    //         socket.to(member_id.to_string()).emit("typing", &json!({
+    //             "kind": "group",
+    //             "chat": group_id.to_string(),
+    //             "from": user.user_id.to_string(),
+    //             "state": payload.state,
+    //         })).await.ok();
+    //     }
+    if payload.kind != "direct" {
+        return;
+    }
+
+    // Parse the target and reject self-typing.
+    let recipient = match Uuid::parse_str(&payload.to) {
+        Ok(id) if id != user.user_id => id,
+        _ => return,
+    };
+
+    // `socket.to(room)` excludes the calling socket. The recipient is a
+    // different user, so this reaches every one of the recipient's devices
+    // and none of the sender's — exactly the "no echo" requirement.
+    socket
+        .to(recipient.to_string())
+        .emit(
+            "typing",
+            &serde_json::json!({
+                "kind": "direct",
+                "chat": user.user_id.to_string(),
+                "from": user.user_id.to_string(),
+                "state": payload.state,
+            }),
+        )
+        .await
+        .ok();
 }
