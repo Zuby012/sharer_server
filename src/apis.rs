@@ -3,6 +3,7 @@ mod follow;
 mod health;
 mod messages;
 mod otp;
+mod turn;
 mod user;
 
 use crate::{auth_middleware::require_auth, state::AppState};
@@ -14,6 +15,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/api/otp", otp::router())
         .nest("/api/messages", messages::router())
         .nest("/api/follow", follow::router())
+        .route(
+            "/api/turn-credentials",
+            axum::routing::get(turn::turn_credentials),
+        )
         .route_layer(middleware::from_fn_with_state(state, require_auth));
 
     Router::new()

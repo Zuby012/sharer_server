@@ -18,6 +18,7 @@ pub struct AppState {
     pub rate_limits: MemoryBackend,
     pub dummy_hash: String,
     pub mailer: Mailer,
+    pub http_client: reqwest::Client,
     /// How many live sockets each user currently has open.
     /// 0 sockets = offline; >0 = online on at least one device.
     /// Keyed by user id so multiple devices multiply the count.
@@ -63,6 +64,10 @@ impl AppState {
             pending_offline: Arc::new(Mutex::new(HashMap::new())),
             presence_gen: Arc::new(AtomicU64::new(0)),
             io: Arc::new(OnceLock::new()),
+            http_client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .expect("could not build HTTP client"),
         }
     }
 
