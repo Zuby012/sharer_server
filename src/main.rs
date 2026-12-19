@@ -35,7 +35,8 @@ async fn main() {
     // long-deleted users. Runs immediately, then once an hour.
     tokio::spawn(purge::run(state.db.clone()));
 
-    let (socket_layer, _io) = socket::layer(state.clone());
+    let (socket_layer, io) = socket::layer(state.clone());
+    state.io.set(io).ok();
 
     // One log line per request: method, path, status, latency.
     let trace_layer = TraceLayer::new_for_http()

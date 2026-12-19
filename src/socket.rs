@@ -52,9 +52,14 @@ pub struct IncomingMessage {
 
 #[derive(Deserialize)]
 pub struct TypingPayload {
-    pub kind: String,   // "direct" | "group"
-    pub to: String,     // direct: recipient user id; group: group id
-    pub state: String,  // "start" | "stop"
+    pub kind: String,  // "direct" | "group"
+    pub to: String,    // direct: recipient user id; group: group id
+    pub state: String, // "start" | "stop"
+}
+
+#[derive(Deserialize)]
+pub struct PresenceSubscribePayload {
+    pub user_ids: Vec<String>,
 }
 
 /// Trusted user data attached to the socket at connect time.
@@ -136,15 +141,43 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
         session_id: claims.sid,
     });
 
-    state.user_connected(claims.sub);
+    // ---- presence: mark online, cancel grace, broadcast ----
+    if state.user_connected(claims.sub) {
+        if let Some(io) = state.io.get() {
+            let payload = serde_json::json!({
+                "user_id": claims.sub.to_string(),
+                "online": true,
+            });
+            let _ = io
+                .to(format!("watch:{}", claims.sub))
+                .emit("presence:update", &payload)
+                .await;
+        }
+    }
 
-    // When the socket goes away, decrement. `SocketUser` in extensions lets us
-    // find the user_id without re-parsing the token.
     let state_for_disconnect = state.clone();
     let user_id = claims.sub;
     socket.on_disconnect(async move |socket: SocketRef| {
         if socket.extensions.get::<SocketUser>().is_some() {
-            state_for_disconnect.user_disconnected(user_id);
+            if let Some(generation) = state_for_disconnect.user_disconnected(user_id) {
+                // Last socket closed — schedule the grace timer.
+                let state_for_timer = state_for_disconnect.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+                    if state_for_timer.complete_grace(user_id, generation) {
+                        if let Some(io) = state_for_timer.io.get() {
+                            let payload = serde_json::json!({
+                                "user_id": user_id.to_string(),
+                                "online": false,
+                            });
+                            let _ = io
+                                .to(format!("watch:{user_id}"))
+                                .emit("presence:update", &payload)
+                                .await;
+                        }
+                    }
+                });
+            }
         }
         tracing::info!("socket disconnected: user {} socket {}", user_id, socket.id);
     });
@@ -168,6 +201,9 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
     socket.on("message:delivered", on_message_delivered);
     socket.on("message:viewed", on_message_viewed);
     socket.on("typing", on_typing);
+    socket.on("presence:subscribe", on_presence_subscribe);
+    socket.on("presence:unsubscribe", on_presence_unsubscribe);
+    socket.on("presence:offline", on_presence_offline);
 }
 
 async fn on_message_send(
@@ -533,4 +569,80 @@ async fn on_typing(
         )
         .await
         .ok();
+}
+
+async fn on_presence_subscribe(
+    socket: SocketRef,
+    Data(payload): Data<PresenceSubscribePayload>,
+    State(state): State<AppState>,
+) {
+    const MAX_IDS: usize = 200;
+
+    let mut ids: Vec<Uuid> = payload
+        .user_ids
+        .iter()
+        .filter_map(|s| Uuid::parse_str(s).ok())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.truncate(MAX_IDS);
+
+    if ids.is_empty() {
+        return;
+    }
+
+    // Join the watch room for each target — future presence changes
+    // for that user will be emitted to this socket via the room.
+    for id in &ids {
+        socket.join(format!("watch:{id}"));
+    }
+
+    // Snapshot: one presence:update per requested user, sent only to
+    // this socket.
+    for id in &ids {
+        let online = state.is_visible_online(*id);
+        socket
+            .emit(
+                "presence:update",
+                &serde_json::json!({
+                    "user_id": id.to_string(),
+                    "online": online,
+                }),
+            )
+            .ok();
+    }
+}
+
+async fn on_presence_unsubscribe(socket: SocketRef, Data(payload): Data<PresenceSubscribePayload>) {
+    for s in payload.user_ids {
+        if let Ok(id) = Uuid::parse_str(&s) {
+            let _ = socket.leave(format!("watch:{id}"));
+        }
+    }
+}
+
+/// Explicit logout from the client. Cancels any pending grace timer and
+/// broadcasts offline immediately — the 3-minute delay only applies to
+/// abrupt disconnects (tab close, network drop).
+async fn on_presence_offline(socket: SocketRef, State(state): State<AppState>) {
+    let Some(user) = socket.extensions.get::<SocketUser>() else {
+        return;
+    };
+
+    if state.user_explicitly_offline(user.user_id) {
+        if let Some(io) = state.io.get() {
+            let payload = serde_json::json!({
+                "user_id": user.user_id.to_string(),
+                "online": false,
+            });
+            let _ = io
+                .to(format!("watch:{}", user.user_id))
+                .emit("presence:update", &payload)
+                .await;
+        }
+    }
+    tracing::info!(
+        "user {} logged out, presence offline broadcast",
+        user.user_id
+    );
 }

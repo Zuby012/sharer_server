@@ -2,10 +2,12 @@ use crate::email::Mailer;
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use axum_limit::MemoryBackend;
 use rand_core::OsRng;
+use socketioxide::SocketIo;
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use uuid::Uuid;
 
@@ -20,6 +22,18 @@ pub struct AppState {
     /// 0 sockets = offline; >0 = online on at least one device.
     /// Keyed by user id so multiple devices multiply the count.
     pub online_users: Arc<Mutex<HashMap<Uuid, usize>>>,
+    /// Users in the 3-minute grace period after their last socket closed.
+    /// Value is a generation ID — if the user reconnects, the entry is
+    /// removed; when the timer fires, it only proceeds if the generation
+    /// still matches (meaning no reconnect happened in between).
+    pub pending_offline: Arc<Mutex<HashMap<Uuid, u64>>>,
+
+    /// Monotonic counter for grace-timer generations.
+    pub presence_gen: Arc<AtomicU64>,
+
+    /// Set in `main` after building the socket layer. Emits from HTTP
+    /// handlers and the grace-timer task read it via `.get()`.
+    pub io: Arc<OnceLock<SocketIo>>,
 }
 
 impl AppState {
@@ -46,38 +60,139 @@ impl AppState {
             dummy_hash,
             mailer: Mailer::from_env(),
             online_users: Arc::new(Mutex::new(HashMap::new())),
+            pending_offline: Arc::new(Mutex::new(HashMap::new())),
+            presence_gen: Arc::new(AtomicU64::new(0)),
+            io: Arc::new(OnceLock::new()),
         }
     }
 
-    /// Called from `on_connect` once the token is verified.
-    pub fn user_connected(&self, user_id: Uuid) {
-        *self
-            .online_users
-            .lock()
-            .unwrap()
-            .entry(user_id)
-            .or_insert(0) += 1;
-    }
-
-    /// Called from `on_disconnect`. Saturates at 0 so a double-fire or
-    /// out-of-order call never underflows.
-    pub fn user_disconnected(&self, user_id: Uuid) {
-        let mut map = self.online_users.lock().unwrap();
-        if let Some(count) = map.get_mut(&user_id) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                map.remove(&user_id);
-            }
-        }
-    }
-
-    /// True if the user has at least one open socket right now.
     pub fn is_user_online(&self, user_id: Uuid) -> bool {
         self.online_users
             .lock()
             .unwrap()
             .get(&user_id)
-            .map(|c| *c > 0)
-            .unwrap_or(false)
+            .copied()
+            .unwrap_or(0)
+            > 0
     }
+
+    /// Registers a new connection. Returns true if this is a fresh
+    /// offline → online transition that subscribers should be told about
+    /// (i.e., the user was not already online on another device and was
+    /// not in the grace period).
+    pub fn user_connected(&self, user_id: Uuid) -> bool {
+        let mut counts = self.online_users.lock().unwrap();
+        let count = counts.entry(user_id).or_insert(0);
+        let was_offline = *count == 0;
+        *count += 1;
+        drop(counts);
+
+        if !was_offline {
+            return false; // another device is already online, no broadcast
+        }
+
+        let was_in_grace = self
+            .pending_offline
+            .lock()
+            .unwrap()
+            .remove(&user_id)
+            .is_some();
+        // Broadcast only if not in grace — during grace, subscribers still
+        // see the user as online.
+        !was_in_grace
+    }
+
+    /// Registers a disconnect. Returns Some(gen) if the caller should
+    /// schedule a grace timer; None if another device is still connected
+    /// (no action needed).
+    pub fn user_disconnected(&self, user_id: Uuid) -> Option<u64> {
+        let mut counts = self.online_users.lock().unwrap();
+        let became_offline = if let Some(count) = counts.get_mut(&user_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&user_id);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        drop(counts);
+
+        if !became_offline {
+            return None;
+        }
+
+        let generation = self.presence_gen.fetch_add(1, Ordering::SeqCst);
+        self.pending_offline
+            .lock()
+            .unwrap()
+            .insert(user_id, generation);
+        Some(generation)
+    }
+
+    /// Called by the grace timer when it fires. Returns true if the offline
+    /// broadcast should proceed: the timer is still valid (no reconnect
+    /// happened) and the user is still disconnected.
+    pub fn complete_grace(&self, user_id: Uuid, generation: u64) -> bool {
+        let mut pending = self.pending_offline.lock().unwrap();
+        if pending.get(&user_id).copied() != Some(generation) {
+            return false; // superseded or cancelled by reconnect
+        }
+        pending.remove(&user_id);
+
+        let count = self
+            .online_users
+            .lock()
+            .unwrap()
+            .get(&user_id)
+            .copied()
+            .unwrap_or(0);
+        count == 0
+    }
+
+    /// True if subscribers should see this user as online right now —
+    /// either because a socket is open, or because they are in the grace
+    /// period after a disconnect. Used by the subscribe snapshot.
+    pub fn is_visible_online(&self, user_id: Uuid) -> bool {
+        let count = self
+            .online_users
+            .lock()
+            .unwrap()
+            .get(&user_id)
+            .copied()
+            .unwrap_or(0);
+        if count > 0 {
+            return true;
+        }
+        self.pending_offline.lock().unwrap().contains_key(&user_id)
+    }
+
+    /// Explicit logout. Cancels any pending grace and returns true if the
+    /// caller should broadcast `online: false` immediately.
+    pub fn user_explicitly_offline(&self, user_id: Uuid) -> bool {
+        let was_in_grace = self
+            .pending_offline
+            .lock()
+            .unwrap()
+            .remove(&user_id)
+            .is_some();
+        let currently_online = self
+            .online_users
+            .lock()
+            .unwrap()
+            .get(&user_id)
+            .copied()
+            .unwrap_or(0)
+            > 0;
+        was_in_grace || currently_online
+    }
+
+    // is_user_online — keep the existing method unchanged. It must still
+    // mean "at least one socket is open" (not "visible online") because the
+    // offline-message logic in `on_message_send` uses it: during the grace
+    // period the socket is closed, so messages sent to the user MUST be
+    // stored for offline delivery even though presence subscribers still
+    // see them as online.
 }
