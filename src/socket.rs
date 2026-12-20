@@ -58,6 +58,13 @@ pub struct TypingPayload {
 }
 
 #[derive(Deserialize)]
+pub struct CallSignalPayload {
+    pub to: String,
+    #[serde(rename = "type")]
+    pub signal_type: String,
+}
+
+#[derive(Deserialize)]
 pub struct PresenceSubscribePayload {
     pub user_ids: Vec<String>,
 }
@@ -201,6 +208,7 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
     socket.on("message:delivered", on_message_delivered);
     socket.on("message:viewed", on_message_viewed);
     socket.on("typing", on_typing);
+    socket.on("call:signal", on_call_signal);
     socket.on("presence:subscribe", on_presence_subscribe);
     socket.on("presence:unsubscribe", on_presence_unsubscribe);
     socket.on("presence:offline", on_presence_offline);
@@ -565,6 +573,53 @@ async fn on_typing(
                 "chat": user.user_id.to_string(),
                 "from": user.user_id.to_string(),
                 "state": payload.state,
+            }),
+        )
+        .await
+        .ok();
+}
+
+/// Call signal relay: cancel / reject / end.
+///
+/// Client → server: { to: <peer_user_id>, type: 'cancel' | 'reject' | 'end' }
+/// Server → target: { from: <sender_user_id>, type }
+///
+/// No ack, no storage, no echo back to the sender. If the target is
+/// offline, the signal is silently dropped — the frontend's 30s
+/// timeout handles missed signals.
+async fn on_call_signal(
+    socket: SocketRef,
+    Data(payload): Data<CallSignalPayload>,
+    State(_state): State<AppState>,
+) {
+    // Sender comes from the authenticated socket, never the payload.
+    let Some(user) = socket.extensions.get::<SocketUser>() else {
+        return;
+    };
+
+    // Only the three documented signal types are relayed. Anything else
+    // is dropped so a misbehaving client cannot push arbitrary strings.
+    if !matches!(payload.signal_type.as_str(), "cancel" | "reject" | "end") {
+        return;
+    }
+
+    // `to` must be a valid UUID and not the sender. Self-signals have no
+    // meaning and would deliver nothing useful.
+    let recipient = match Uuid::parse_str(&payload.to) {
+        Ok(id) if id != user.user_id => id,
+        _ => return,
+    };
+
+    // `socket.to(room)` excludes the calling socket. The recipient is a
+    // different user, so this reaches every one of the recipient's
+    // devices and none of the sender's — exactly the "no echo" rule.
+    socket
+        .to(recipient.to_string())
+        .emit(
+            "call:signal",
+            &serde_json::json!({
+                "from": user.user_id.to_string(),
+                "type": payload.signal_type,
             }),
         )
         .await
