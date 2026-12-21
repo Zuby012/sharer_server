@@ -599,7 +599,10 @@ async fn on_call_signal(
 
     // Only the three documented signal types are relayed. Anything else
     // is dropped so a misbehaving client cannot push arbitrary strings.
-    if !matches!(payload.signal_type.as_str(), "cancel" | "reject" | "end") {
+    if !matches!(
+        payload.signal_type.as_str(),
+        "cancel" | "reject" | "end" | "switch-video" | "switch-audio"
+    ) {
         return;
     }
 
