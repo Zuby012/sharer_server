@@ -65,6 +65,32 @@ pub struct CallSignalPayload {
 }
 
 #[derive(Deserialize)]
+pub struct VoiceSendPayload {
+    pub id: String,
+    pub kind: String,
+    pub to: String,
+    pub mime: String,
+    pub duration_ms: u32,
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Serialize)]
+struct VoiceNewPayload {
+    id: String,
+    kind: String,
+    chat: String,
+    chat_name: String,
+    chat_image: Option<String>,
+    sender_id: String,
+    mime: String,
+    duration_ms: u32,
+    #[serde(with = "serde_bytes")]
+    data: Vec<u8>,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
 pub struct PresenceSubscribePayload {
     pub user_ids: Vec<String>,
 }
@@ -104,7 +130,11 @@ fn iso_now() -> String {
 /// Builds the socket.io layer and returns (layer, io).
 /// Attach `layer` to the Axum router; use `io` to register handlers.
 pub fn layer(state: AppState) -> (socketioxide::layer::SocketIoLayer, SocketIo) {
-    let (layer, io) = SocketIo::builder().with_state(state).build_layer();
+    let (layer, io) = SocketIo::builder()
+        .max_payload(4_000_000)
+        .max_buffer_size(512)
+        .with_state(state)
+        .build_layer();
 
     io.ns("/", on_connect);
 
@@ -162,6 +192,39 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
         }
     }
 
+    // Flush voice notes queued while this user was offline.
+    let pending_notes = state
+        .pending_voice_notes
+        .lock()
+        .unwrap()
+        .remove(&claims.sub);
+    if let Some(notes) = pending_notes {
+        for note in notes {
+            // Rebuild the routing-map entry.
+            // The note itself carries sender_id, so this is self-healing.
+            state
+                .voice_note_senders
+                .lock()
+                .unwrap()
+                .insert(note.id.clone(), (note.sender_id, std::time::Instant::now()));
+            let outgoing = VoiceNewPayload {
+                id: note.id,
+                kind: "direct".to_string(),
+                chat: note.sender_id.to_string(),
+                chat_name: note.sender_name,
+                chat_image: note.sender_image,
+                sender_id: note.sender_id.to_string(),
+                mime: note.mime,
+                duration_ms: note.duration_ms,
+                data: note.data,
+                created_at: note.created_at,
+            };
+            // Sync emit on SocketRef — Socket.IO buffers this and delivers
+            // it when the client's `voice:new` listener attaches.
+            socket.emit("voice:new", &outgoing).ok();
+        }
+    }
+
     let state_for_disconnect = state.clone();
     let user_id = claims.sub;
     socket.on_disconnect(async move |socket: SocketRef| {
@@ -209,6 +272,7 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<HandshakeAuth>, state: S
     socket.on("message:viewed", on_message_viewed);
     socket.on("typing", on_typing);
     socket.on("call:signal", on_call_signal);
+    socket.on("voice:send", on_voice_send);
     socket.on("presence:subscribe", on_presence_subscribe);
     socket.on("presence:unsubscribe", on_presence_unsubscribe);
     socket.on("presence:offline", on_presence_offline);
@@ -448,7 +512,8 @@ async fn on_message_delivered(
         return;
     }
 
-    let updated = match crate::db::message_status::mark_delivered(
+    // Text messages: DB-backed status rows.
+    let mut to_emit: Vec<(String, Uuid)> = match crate::db::message_status::mark_delivered(
         &state.db,
         &payload.ids,
         user.user_id,
@@ -457,12 +522,24 @@ async fn on_message_delivered(
     {
         Ok(rows) => rows,
         Err(e) => {
-            tracing::error!("mark_delivered failed: {e}");
-            return;
+            tracing::error!("mark_delivered (db) failed: {e}");
+            Vec::new()
         }
     };
 
-    for (message_id, sender_id) in updated {
+    // Voice notes: read the sender id but KEEP the entry — `message:viewed`
+    // may follow and needs the same lookup.
+    {
+        let map = state.voice_note_senders.lock().unwrap();
+        for id in &payload.ids {
+            if let Some((sender_id, _)) = map.get(id) {
+                to_emit.push((id.clone(), *sender_id));
+            }
+        }
+    }
+
+    // Emit message:status for everything that matched.
+    for (message_id, sender_id) in to_emit {
         socket
             .to(sender_id.to_string())
             .emit(
@@ -487,16 +564,28 @@ async fn on_message_viewed(
         return;
     }
 
-    let updated =
+    // Text messages: DB-backed status rows.
+    let mut to_emit: Vec<(String, Uuid)> =
         match crate::db::message_status::mark_viewed(&state.db, &payload.ids, user.user_id).await {
             Ok(rows) => rows,
             Err(e) => {
-                tracing::error!("mark_viewed failed: {e}");
-                return;
+                tracing::error!("mark_viewed (db) failed: {e}");
+                Vec::new()
             }
         };
 
-    for (message_id, sender_id) in updated {
+    // Voice notes: remove from the map on viewed — this is the terminal
+    // state, so there is no reason to keep the entry after this.
+    {
+        let mut map = state.voice_note_senders.lock().unwrap();
+        for id in &payload.ids {
+            if let Some((sender_id, _)) = map.remove(id) {
+                to_emit.push((id.clone(), sender_id));
+            }
+        }
+    }
+
+    for (message_id, sender_id) in to_emit {
         socket
             .to(sender_id.to_string())
             .emit(
@@ -627,6 +716,148 @@ async fn on_call_signal(
         )
         .await
         .ok();
+}
+
+/// Voice note relay. Ephemeral — nothing is stored in the database.
+///
+/// Client → server:  { id, kind, to, mime, duration_ms, data }
+/// Server → sender:  ack { ok, delivered } | { ok: false, error }
+/// Server → target:  voice:new { id, kind, chat, chat_name, chat_image,
+///                                sender_id, mime, duration_ms, data, created_at }
+///
+/// If the recipient is online (any socket open), `voice:new` is emitted
+/// directly and the ack says `delivered: true`. If offline, the note is
+/// queued in memory and the ack says `delivered: false`; on the
+/// recipient's next connect, `on_connect` flushes the queue.
+///
+/// Groups are disabled — `kind: 'group'` gets a clear error.
+async fn on_voice_send(
+    socket: SocketRef,
+    Data(payload): Data<VoiceSendPayload>,
+    ack: AckSender,
+    State(state): State<AppState>,
+) {
+    let Some(user) = socket.extensions.get::<SocketUser>() else {
+        ack.send(&serde_json::json!({ "ok": false, "error": "not authenticated" }))
+            .ok();
+        return;
+    };
+
+    // ---- validation ----
+    if payload.id.trim().is_empty() {
+        ack.send(&serde_json::json!({ "ok": false, "error": "id is required" }))
+            .ok();
+        return;
+    }
+    if payload.mime.trim().is_empty() {
+        ack.send(&serde_json::json!({ "ok": false, "error": "mime is required" }))
+            .ok();
+        return;
+    }
+    // 6 minutes max, not 10 — matches the client-side cap
+    if payload.duration_ms == 0 || payload.duration_ms > 360_000 {
+        ack.send(
+            &serde_json::json!({ "ok": false, "error": "voice note too long (max 6 minutes)" }),
+        )
+        .ok();
+        return;
+    }
+    if payload.data.is_empty() || payload.data.len() > 2_000_000 {
+        ack.send(&serde_json::json!({ "ok": false, "error": "voice note too large" }))
+            .ok();
+        return;
+    }
+
+    // Groups are disabled right now.
+    if payload.kind != "direct" {
+        ack.send(&serde_json::json!({
+            "ok": false,
+            "error": "group voice notes are not yet available"
+        }))
+        .ok();
+        return;
+    }
+
+    // Recipient must be a valid UUID and not the sender.
+    let recipient = match Uuid::parse_str(&payload.to) {
+        Ok(id) if id != user.user_id => id,
+        _ => {
+            ack.send(&serde_json::json!({ "ok": false, "error": "invalid recipient" }))
+                .ok();
+            return;
+        }
+    };
+
+    // Sender profile for chat_name / chat_image.
+    let sender = match crate::db::users::find_by_id(&state.db, user.user_id).await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            ack.send(&serde_json::json!({ "ok": false, "error": "sender no longer exists" }))
+                .ok();
+            return;
+        }
+        Err(e) => {
+            tracing::error!("voice:send user lookup failed: {e}");
+            ack.send(&serde_json::json!({ "ok": false, "error": "internal error" }))
+                .ok();
+            return;
+        }
+    };
+    let sender_name = sender
+        .nickname
+        .clone()
+        .unwrap_or_else(|| sender.username.clone());
+    let sender_image = sender.image.clone();
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    // Track sender id for later `message:delivered` lookups.
+    state.voice_note_senders.lock().unwrap().insert(
+        payload.id.clone(),
+        (user.user_id, std::time::Instant::now()),
+    );
+
+    // ---- online → relay, offline → queue ----
+    if state.is_user_online(recipient) {
+        let outgoing = VoiceNewPayload {
+            id: payload.id,
+            kind: "direct".to_string(),
+            chat: user.user_id.to_string(),
+            chat_name: sender_name,
+            chat_image: sender_image,
+            sender_id: user.user_id.to_string(),
+            mime: payload.mime,
+            duration_ms: payload.duration_ms,
+            data: payload.data,
+            created_at,
+        };
+        socket
+            .to(recipient.to_string())
+            .emit("voice:new", &outgoing)
+            .await
+            .ok();
+        ack.send(&serde_json::json!({ "ok": true, "delivered": true }))
+            .ok();
+    } else {
+        let pending = crate::state::PendingVoiceNote {
+            id: payload.id,
+            sender_id: user.user_id,
+            sender_name,
+            sender_image,
+            mime: payload.mime,
+            duration_ms: payload.duration_ms,
+            data: payload.data,
+            created_at,
+        };
+        state
+            .pending_voice_notes
+            .lock()
+            .unwrap()
+            .entry(recipient)
+            .or_default()
+            .push(pending);
+        ack.send(&serde_json::json!({ "ok": true, "delivered": false }))
+            .ok();
+    }
 }
 
 async fn on_presence_subscribe(

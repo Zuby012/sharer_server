@@ -5,11 +5,24 @@ use rand_core::OsRng;
 use socketioxide::SocketIo;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
 };
 use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct PendingVoiceNote {
+    pub id: String,
+    pub sender_id: Uuid,
+    pub sender_name: String,
+    pub sender_image: Option<String>,
+    pub mime: String,
+    pub duration_ms: u32,
+    pub data: Vec<u8>,
+    pub created_at: String,
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -19,22 +32,16 @@ pub struct AppState {
     pub dummy_hash: String,
     pub mailer: Mailer,
     pub http_client: reqwest::Client,
-    /// How many live sockets each user currently has open.
-    /// 0 sockets = offline; >0 = online on at least one device.
-    /// Keyed by user id so multiple devices multiply the count.
     pub online_users: Arc<Mutex<HashMap<Uuid, usize>>>,
-    /// Users in the 3-minute grace period after their last socket closed.
-    /// Value is a generation ID — if the user reconnects, the entry is
-    /// removed; when the timer fires, it only proceeds if the generation
-    /// still matches (meaning no reconnect happened in between).
     pub pending_offline: Arc<Mutex<HashMap<Uuid, u64>>>,
-
     /// Monotonic counter for grace-timer generations.
     pub presence_gen: Arc<AtomicU64>,
 
     /// Set in `main` after building the socket layer. Emits from HTTP
     /// handlers and the grace-timer task read it via `.get()`.
     pub io: Arc<OnceLock<SocketIo>>,
+    pub pending_voice_notes: Arc<Mutex<HashMap<Uuid, Vec<PendingVoiceNote>>>>,
+    pub voice_note_senders: Arc<Mutex<HashMap<String, (Uuid, Instant)>>>,
 }
 
 impl AppState {
@@ -68,6 +75,8 @@ impl AppState {
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .expect("could not build HTTP client"),
+            pending_voice_notes: Arc::new(Mutex::new(HashMap::new())),
+            voice_note_senders: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 

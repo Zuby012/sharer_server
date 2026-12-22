@@ -33,7 +33,7 @@ async fn main() {
 
     // Background purge of expired sessions, dead verifications and
     // long-deleted users. Runs immediately, then once an hour.
-    tokio::spawn(purge::run(state.db.clone()));
+    tokio::spawn(purge::run(state.clone()));
 
     let (socket_layer, io) = socket::layer(state.clone());
     state.io.set(io).ok();

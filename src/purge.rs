@@ -1,8 +1,8 @@
 //! Periodic cleanup of data that has outlived its usefulness.
 //!
-//! Runs once at startup and then once an hour. All three deletes are
-//! idempotent and safe to run in any environment — running them a bit
-//! late never causes a correctness problem, only a little extra storage.
+//! Runs once at startup and then once an hour. All the DB deletes are
+//! idempotent and safe to run in any environment. In-memory cleanup
+//! (voice-note routing entries) also runs on the same cadence.
 //!
 //! Windows are deliberately generous, so nothing needed for security
 //! (replay detection, rate-limit history) is removed while it could
@@ -10,28 +10,27 @@
 //!   - sessions:      expired, or revoked, more than 7 days ago
 //!   - verifications: expired more than 24 hours ago
 //!   - users:         soft-deleted more than 30 days ago
-//!
-//! Deleting a user cascades to their accounts and sessions
-//! (ON DELETE CASCADE on those foreign keys). Verifications are keyed
-//! by email, not user_id, so they are cleaned up on their own schedule.
+//!   - voice routing: 24 hours (sender-id map entries for notes that
+//!                    were never delivered/viewed)
 
-use sqlx::PgPool;
-use std::time::Duration;
+use crate::state::AppState;
+use std::time::{Duration, Instant};
 
 const RUN_EVERY_SECS: u64 = 60 * 60; // one hour
 
-pub async fn run(pool: PgPool) {
+pub async fn run(state: AppState) {
     let mut ticker = tokio::time::interval(Duration::from_secs(RUN_EVERY_SECS));
     loop {
-        ticker.tick().await; // first tick is immediate, so this also runs at startup
-        match run_once(&pool).await {
+        ticker.tick().await; // first tick immediate — runs at startup
+        match run_once(&state).await {
             Ok(stats) => {
                 if stats.any() {
                     tracing::info!(
-                        "purge: {} sessions, {} verifications, {} users deleted",
+                        "purge: {} sessions, {} verifications, {} users, {} voice-routing entries removed",
                         stats.sessions,
                         stats.verifications,
-                        stats.users
+                        stats.users,
+                        stats.voice_routing,
                     );
                 }
             }
@@ -45,16 +44,18 @@ struct PurgeStats {
     sessions: u64,
     verifications: u64,
     users: u64,
-    messages: u64,
+    voice_routing: u64,
 }
 
 impl PurgeStats {
     fn any(&self) -> bool {
-        self.sessions > 0 || self.verifications > 0 || self.users > 0 || self.messages > 0
+        self.sessions > 0 || self.verifications > 0 || self.users > 0 || self.voice_routing > 0
     }
 }
 
-async fn run_once(pool: &PgPool) -> Result<PurgeStats, sqlx::Error> {
+async fn run_once(state: &AppState) -> Result<PurgeStats, sqlx::Error> {
+    let pool = &state.db;
+
     let sessions = sqlx::query!(
         r#"DELETE FROM sessions
            WHERE (expires_at < now() - interval '7 days')
@@ -80,19 +81,25 @@ async fn run_once(pool: &PgPool) -> Result<PurgeStats, sqlx::Error> {
     .await?
     .rows_affected();
 
-    let messages = sqlx::query!("DELETE FROM messages WHERE expires_at < now()")
-        .execute(pool)
-        .await?
-        .rows_affected();
-
-    let _ = sqlx::query!("DELETE FROM message_status WHERE expires_at < now()")
-        .execute(pool)
-        .await?;
+    // Voice-note routing entries: 24h TTL. These are notes the recipient
+    // never acknowledged (viewed), so the sender's dot stays at
+    // "delivered" forever otherwise. Text messages do not need this —
+    // their status is DB-backed and does not expire here.
+    const VOICE_ROUTING_TTL_SECS: u64 = 24 * 60 * 60;
+    let voice_routing = {
+        let mut map = state.voice_note_senders.lock().unwrap();
+        let now = Instant::now();
+        let before = map.len();
+        map.retain(|_, (_, inserted_at)| {
+            now.duration_since(*inserted_at).as_secs() < VOICE_ROUTING_TTL_SECS
+        });
+        (before - map.len()) as u64
+    };
 
     Ok(PurgeStats {
         sessions,
         verifications,
         users,
-        messages,
+        voice_routing,
     })
 }
