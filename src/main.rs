@@ -43,13 +43,18 @@ async fn main() {
         .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
         .on_response(DefaultOnResponse::new().level(Level::INFO));
 
-    let origin: HeaderValue = std::env::var("ORIGINS_URL")
+    let allowed_origins: String = std::env::var("ORIGINS_URL")
         .unwrap_or_else(|_| "http://localhost:3000".to_string())
         .parse()
         .unwrap();
 
+    let origins: Vec<HeaderValue> = allowed_origins
+        .split(',')
+        .map(|url| url.trim().parse::<HeaderValue>().unwrap())
+        .collect();
+
     let cors = CorsLayer::new()
-        .allow_origin(origin)
+        .allow_origin(origins)
         .allow_methods(Any)
         .allow_headers(Any);
 
