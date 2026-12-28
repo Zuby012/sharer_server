@@ -44,12 +44,12 @@ async fn main() {
         .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
         .on_response(DefaultOnResponse::new().level(Level::INFO));
 
-    let origins: Vec<axum::http::HeaderValue> = std::env::var("ORIGINS_URL")
+    let origins: Vec<HeaderValue> = std::env::var("ORIGINS_URL")
         .unwrap_or_else(|_| "http://localhost:3000".to_string())
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse::<axum::http::HeaderValue>().ok())
+        .filter_map(|s| s.parse::<HeaderValue>().ok())
         .collect();
 
     let cors = CorsLayer::new()
