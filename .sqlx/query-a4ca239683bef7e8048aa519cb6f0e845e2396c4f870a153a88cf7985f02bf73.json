@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO accounts (user_id, provider_id, account_id)\n           VALUES ($1, $2, $3)\n           ON CONFLICT (user_id, provider_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a4ca239683bef7e8048aa519cb6f0e845e2396c4f870a153a88cf7985f02bf73"
+}

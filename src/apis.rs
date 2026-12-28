@@ -6,7 +6,7 @@ mod otp;
 mod turn;
 mod user;
 
-use crate::{auth_middleware::require_auth, state::AppState};
+use crate::{auth_middleware::require_auth, oauth, state::AppState};
 use axum::{Router, middleware};
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -23,6 +23,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 
     Router::new()
         .nest("/api/auth", auths::router())
+        .nest("/api/auth/oauth", oauth::router())
         .merge(health::router())
         .merge(protected)
 }

@@ -1,4 +1,4 @@
-use crate::email::Mailer;
+use crate::{email::Mailer, oauth::OAuthClients};
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use axum_limit::MemoryBackend;
 use rand_core::OsRng;
@@ -30,6 +30,7 @@ pub struct AppState {
     pub jwt_secret: String,
     pub rate_limits: MemoryBackend,
     pub dummy_hash: String,
+    pub oauth: OAuthClients,
     pub mailer: Mailer,
     pub http_client: reqwest::Client,
     pub online_users: Arc<Mutex<HashMap<Uuid, usize>>>,
@@ -66,6 +67,7 @@ impl AppState {
             jwt_secret,
             rate_limits: MemoryBackend::default(),
             dummy_hash,
+            oauth: OAuthClients::from_env(),
             mailer: Mailer::from_env(),
             online_users: Arc::new(Mutex::new(HashMap::new())),
             pending_offline: Arc::new(Mutex::new(HashMap::new())),

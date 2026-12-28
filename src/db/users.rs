@@ -23,6 +23,11 @@ pub struct User {
     pub banned_until: Option<DateTime<Utc>>,
     pub ban_reason: Option<String>,
 }
+impl User {
+    pub fn is_banned(&self) -> bool {
+        self.banned_at.is_some() && self.banned_until.is_none_or(|until| until > Utc::now())
+    }
+}
 
 /// The data needed to create a user (already cleaned and validated).
 pub struct NewUser<'a> {
@@ -218,4 +223,83 @@ pub async fn find_public_profile(
     )
     .fetch_optional(pool)
     .await
+}
+
+/// Finds an active (not soft-deleted) user by email.
+pub async fn find_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, sqlx::Error> {
+    sqlx::query_as!(
+        User,
+        r#"SELECT id, username, nickname, first_name, last_name, email, phone,
+                  email_verified, phone_verified, date_of_birth, image,
+                  created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason
+           FROM users
+           WHERE email = $1 AND deleted_at IS NULL"#,
+        email,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn username_exists(pool: &PgPool, username: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM users
+               WHERE username = $1 AND deleted_at IS NULL
+           ) AS "exists!""#,
+        username,
+    )
+    .fetch_one(pool)
+    .await
+}
+
+pub struct NewOAuthUser<'a> {
+    pub username: &'a str,
+    pub nickname: Option<&'a str>,
+    pub first_name: Option<&'a str>,
+    pub last_name: Option<&'a str>,
+    pub email: Option<&'a str>,
+    pub email_verified: bool,
+    pub image: Option<&'a str>,
+}
+
+/// Creates a user and links the OAuth account in one transaction.
+pub async fn create_with_oauth(
+    pool: &PgPool,
+    new: NewOAuthUser<'_>,
+    provider_id: &str,
+    account_id: &str,
+) -> Result<User, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    let user = sqlx::query_as!(
+        User,
+        r#"INSERT INTO users
+               (username, nickname, first_name, last_name, email, email_verified, image)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, username, nickname, first_name, last_name, email, phone,
+                     email_verified, phone_verified, date_of_birth, image,
+                     created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason"#,
+        new.username,
+        new.nickname,
+        new.first_name,
+        new.last_name,
+        new.email,
+        new.email_verified,
+        new.image,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query!(
+        r#"INSERT INTO accounts (user_id, provider_id, account_id)
+           VALUES ($1, $2, $3)"#,
+        user.id,
+        provider_id,
+        account_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(user)
 }
