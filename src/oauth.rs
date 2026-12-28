@@ -21,7 +21,7 @@ use oauth2::{
 use oauth2_reqwest::ReqwestClient;
 use serde::Deserialize;
 use std::collections::HashMap;
-use tower_sessions::{MemoryStore, Session, SessionManagerLayer};
+use tower_sessions::{MemoryStore, Session, SessionManagerLayer, cookie::SameSite};
 use uuid::Uuid;
 
 use crate::{cookies, db, error::ApiError, state::AppState, tokens};
@@ -137,7 +137,11 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/{provider}", get(handlers::login))
         .route("/{provider}/callback", get(handlers::callback))
-        .layer(SessionManagerLayer::new(MemoryStore::default()).with_secure(secure))
+        .layer(
+            SessionManagerLayer::new(MemoryStore::default())
+                .with_secure(secure)
+                .with_same_site(SameSite::Lax),
+        )
 }
 
 mod handlers {
