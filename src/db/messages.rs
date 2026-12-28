@@ -139,3 +139,30 @@ impl From<MessageRow> for IncomingMessage {
         }
     }
 }
+
+/// Deletes the specific messages that were just returned by `fetch_since`.
+/// Scoped to the recipient and to `kind = 'direct'` so a bug can never
+/// delete another user's messages, and group messages (when the group
+/// feature is re-enabled) are left for the 30-day purge.
+///
+/// Idempotent: deleting already-deleted IDs is a no-op.
+pub async fn delete_delivered(
+    pool: &PgPool,
+    ids: &[String],
+    recipient_id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let result = sqlx::query!(
+        r#"DELETE FROM messages
+           WHERE id = ANY($1::text[])
+             AND recipient_id = $2
+             AND kind = 'direct'"#,
+        ids,
+        recipient_id,
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}

@@ -101,3 +101,32 @@ pub async fn fetch_outgoing_status_since(
     .fetch_all(pool)
     .await
 }
+
+/// Deletes `message_status` rows that have reached the terminal `viewed`
+/// state. Called after the sender syncs — they already received the final
+/// status, so the row is no longer needed.
+///
+/// Never deletes `sent` or `delivered` rows: those can still transition
+/// (recipient may mark delivered or viewed later), and `mark_delivered` /
+/// `mark_viewed` need the row to exist to emit `message:status` to the
+/// sender.
+pub async fn delete_viewed(
+    pool: &PgPool,
+    ids: &[String],
+    sender_id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let result = sqlx::query!(
+        r#"DELETE FROM message_status
+           WHERE id = ANY($1::text[])
+             AND sender_id = $2
+             AND status = 'viewed'"#,
+        ids,
+        sender_id,
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}

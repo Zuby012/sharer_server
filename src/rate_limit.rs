@@ -212,6 +212,7 @@ pub type RefreshLimit = LimitPerMinute<10, IpKey<3>>;
 pub type OtpLimit = SlidingWindowLimit<3, 600_000, IpKey<4>>;
 pub type LogoutLimit = LimitPerMinute<10, IpKey<5>>;
 pub type SearchLimit = LimitPerMinute<60, IpKey<6>>;
+pub type CheckUsernameLimit = LimitPerMinute<30, IpKey<7>>;
 
 // All the limits share one in-memory store (kept in AppState). The TAG in
 // each key keeps their counters separate.

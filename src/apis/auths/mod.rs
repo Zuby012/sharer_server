@@ -2,7 +2,7 @@ mod handlers;
 use crate::state::AppState;
 use axum::{
     Router,
-    routing::{post, put},
+    routing::{get, post, put},
 };
 
 pub fn router() -> Router<AppState> {
@@ -13,4 +13,5 @@ pub fn router() -> Router<AppState> {
         .route("/refresh", post(handlers::refresh_token))
         .route("/logout", post(handlers::logout_user))
         .route("/password/reset", put(handlers::reset_password))
+        .route("/check-username", get(handlers::check_username))
 }

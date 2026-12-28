@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM message_status\n           WHERE id = ANY($1::text[])\n             AND sender_id = $2\n             AND status = 'viewed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c5a78fec99ed8ebc87cd71fee0f147f195d872cdc9a9687f7961cf8f179a4655"
+}

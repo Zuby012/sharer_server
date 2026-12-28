@@ -1,8 +1,10 @@
 use crate::{
     cookies, db,
     error::ApiError,
-    extractors::AppJson,
-    rate_limit::{LoginLimit, LogoutLimit, OptionalClientIp, RefreshLimit, RegisterLimit},
+    extractors::{AppJson, AppQuery},
+    rate_limit::{
+        CheckUsernameLimit, LoginLimit, LogoutLimit, OptionalClientIp, RefreshLimit, RegisterLimit,
+    },
     state::AppState,
     tokens, validation,
 };
@@ -520,6 +522,43 @@ pub async fn refresh_access_token(
     }))
 }
 //##############################################################################################################################################################################
+
+#[derive(Deserialize)]
+pub struct CheckUsernameQuery {
+    username: String,
+}
+
+#[derive(Serialize)]
+pub struct CheckUsernameResponse {
+    pub available: bool,
+}
+
+/// GET /api/auth/check-username?username=<name>
+///
+/// Public — no auth required. Returns whether an active user with that
+/// username does NOT already exist, so the frontend can show a
+/// "username available" checkmark. Normalises the same way
+/// registration does (trim + lowercase).
+///
+/// `available: false` when the username is taken OR empty/invalid —
+/// the frontend treats both as "cannot use this".
+pub async fn check_username(
+    State(state): State<AppState>,
+    _limit: CheckUsernameLimit,
+    AppQuery(params): AppQuery<CheckUsernameQuery>,
+) -> Result<Json<CheckUsernameResponse>, ApiError> {
+    let username = params.username.trim().to_lowercase();
+
+    let available = if username.is_empty() {
+        false
+    } else {
+        db::users::username_exists(&state.db, &username).await?
+    };
+
+    Ok(Json(CheckUsernameResponse { available }))
+}
+
+//##########################################################################################################################
 
 pub async fn reset_password() {
     //Implementation of reset password
