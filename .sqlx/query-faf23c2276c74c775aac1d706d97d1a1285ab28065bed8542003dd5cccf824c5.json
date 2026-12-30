@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n               SELECT 1 FROM users\n               WHERE id = $1\n                 AND deleted_at IS NULL\n                 AND NOT (banned_at IS NOT NULL\n                          AND (banned_until IS NULL OR banned_until > now()))\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "faf23c2276c74c775aac1d706d97d1a1285ab28065bed8542003dd5cccf824c5"
+}

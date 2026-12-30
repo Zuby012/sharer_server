@@ -24,6 +24,7 @@ use axum::{
 use chrono::{Duration, NaiveDate, Utc};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 pub struct RegisterRequest {
@@ -183,6 +184,19 @@ pub async fn login_user(
     // lookup only; username and email matching are unaffected.
     let phone_candidate = validation::normalize_phone_lookup(&identifier);
 
+    // Optional X-Device-Id header links this session to the device that
+    // created it, so device revocation can kill the session later.
+    let device_id: Option<Uuid> = headers
+        .get("x-device-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            Uuid::parse_str(s)
+                .map_err(|_| ApiError::BadRequest("invalid x-device-id header".to_string()))
+        })
+        .transpose()?;
+
     // ---- 1. look up the account (it is fine if there isn't one yet) ----
     let credential =
         db::users::find_credential(&state.db, &identifier, phone_candidate.as_deref()).await?;
@@ -240,6 +254,7 @@ pub async fn login_user(
     let session_id = db::sessions::create(
         &state.db,
         user.id,
+        device_id,
         &token_hash,
         device_name.as_deref(),
         user_agent,

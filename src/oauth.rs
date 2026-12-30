@@ -29,6 +29,7 @@ use crate::{cookies, db, error::ApiError, state::AppState, tokens};
 const SESSION_STATE: &str = "oauth_state";
 const SESSION_PKCE: &str = "oauth_pkce";
 const SESSION_PROVIDER: &str = "oauth_provider";
+const SESSION_DEVICE_ID: &str = "oauth_device_id";
 
 /// A `BasicClient` with the authorization and token endpoints configured
 /// (and nothing else). This is the type that has `authorize_url` and
@@ -40,6 +41,15 @@ type ConfiguredClient = BasicClient<
     EndpointNotSet, // HasRevocationUrl
     EndpointSet,    // HasTokenUrl
 >;
+
+#[derive(Deserialize)]
+pub struct OAuthLoginQuery {
+    /// Optional device id. The frontend passes this on the OAuth start URL
+    /// (?device_id=<uuid>) so the session that gets created in the callback
+    /// is linked to the device. Without it, the session's device_id is NULL
+    /// and cannot be revoked by device revocation.
+    device_id: Option<String>,
+}
 
 /// One configured provider. The same `BasicClient` type works for
 /// Google, GitHub and any other OAuth2 provider once both the
@@ -154,6 +164,7 @@ mod handlers {
     pub async fn login(
         State(state): State<AppState>,
         Path(provider): Path<String>,
+        Query(params): Query<OAuthLoginQuery>,
         session: Session,
     ) -> Result<Redirect, ApiError> {
         let client =
@@ -198,6 +209,16 @@ mod handlers {
             .await
             .map_err(|e| ApiError::Internal(format!("could not store provider: {e}")))?;
 
+        // NEW: store the device_id for the callback to read.
+        if let Some(device_id_str) = params.device_id {
+            Uuid::parse_str(&device_id_str)
+                .map_err(|_| ApiError::BadRequest("invalid device_id".to_string()))?;
+            session
+                .insert(SESSION_DEVICE_ID, device_id_str)
+                .await
+                .map_err(|e| ApiError::Internal(format!("could not store device_id: {e}")))?;
+        }
+
         Ok(Redirect::temporary(auth_url.as_str()))
     }
 
@@ -236,6 +257,14 @@ mod handlers {
             .remove(SESSION_PROVIDER)
             .await
             .map_err(|e| ApiError::Internal(format!("session read failed: {e}")))?;
+        let stored_device_id: Option<String> = session
+            .remove(SESSION_DEVICE_ID)
+            .await
+            .map_err(|e| ApiError::Internal(format!("session read failed: {e}")))?;
+
+        let device_id: Option<Uuid> = stored_device_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
 
         // Provider reported an error (user denied, etc.).
         if let Some(err) = params.error {
@@ -315,6 +344,7 @@ mod handlers {
         let session_id = db::sessions::create(
             &state.db,
             user.id,
+            device_id,
             &token_hash,
             device_name.as_deref(),
             user_agent,

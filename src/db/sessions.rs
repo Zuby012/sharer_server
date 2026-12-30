@@ -9,10 +9,13 @@ use uuid::Uuid;
 pub const ROTATION_GRACE_SECS: i64 = 10;
 
 /// Creates a session row for a logged-in device and returns its id.
-/// `token_hash` is the SHA-256 of the refresh token, never the token itself.
+/// `device_id` is `Some` when the client sent an X-Device-Id on login
+/// (or passed ?device_id on the OAuth start URL) — this is what allows
+/// `devices::revoke` to later revoke this session.
 pub async fn create(
     pool: &PgPool,
     user_id: Uuid,
+    device_id: Option<Uuid>,
     token_hash: &str,
     device_name: Option<&str>,
     user_agent: Option<&str>,
@@ -20,10 +23,11 @@ pub async fn create(
     expires_at: DateTime<Utc>,
 ) -> Result<Uuid, ApiError> {
     let row = sqlx::query!(
-        r#"INSERT INTO sessions (user_id, token_hash, device_name, user_agent, ip_address, expires_at)
-           VALUES ($1, $2, $3, $4, $5, $6)
+        r#"INSERT INTO sessions (user_id, device_id, token_hash, device_name, user_agent, ip_address, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id"#,
         user_id,
+        device_id,
         token_hash,
         device_name,
         user_agent,

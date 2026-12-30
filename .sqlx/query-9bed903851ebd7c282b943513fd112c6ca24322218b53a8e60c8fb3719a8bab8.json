@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions\n           SET revoked_at = now()\n           WHERE device_id = $1\n             AND user_id = $2\n             AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9bed903851ebd7c282b943513fd112c6ca24322218b53a8e60c8fb3719a8bab8"
+}

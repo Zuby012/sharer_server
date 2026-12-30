@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.device_id, d.user_id, d.public_key\n           FROM devices d\n           JOIN users u ON u.id = d.user_id\n           WHERE d.user_id = ANY($1::uuid[])\n             AND d.revoked_at IS NULL\n             AND u.deleted_at IS NULL\n             AND NOT (u.banned_at IS NOT NULL\n                      AND (u.banned_until IS NULL OR u.banned_until > now()))\n           ORDER BY d.user_id, d.created_at ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "device_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "public_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "public_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "72e2fcac24faf4b6007e2377064277c8ed8b4b812adef5c69975270b3ca0f13a"
+}

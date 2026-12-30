@@ -1,4 +1,5 @@
 mod auths;
+mod devices;
 mod follow;
 mod health;
 mod messages;
@@ -15,6 +16,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/api/otp", otp::router())
         .nest("/api/messages", messages::router())
         .nest("/api/follow", follow::router())
+        .nest("/api/devices", devices::router())
         .route(
             "/api/turn-credentials",
             axum::routing::get(turn::turn_credentials),
