@@ -599,6 +599,9 @@ mod handlers {
         let user =
             db::users::create_with_oauth(&state.db, new_user, provider, &info.account_id).await?;
 
+        // New username — add to the bloom filter.
+        state.username_bloom.insert(&user.username);
+
         tracing::info!("created user {} via OAuth provider {}", user.id, provider);
         Ok(user)
     }

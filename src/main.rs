@@ -12,6 +12,7 @@ mod rate_limit;
 mod socket;
 mod state;
 mod tokens;
+mod username_bloom;
 mod validation;
 
 use axum::{http::HeaderValue, middleware};

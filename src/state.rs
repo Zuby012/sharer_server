@@ -1,4 +1,4 @@
-use crate::{email::Mailer, oauth::OAuthClients};
+use crate::{email::Mailer, oauth::OAuthClients, username_bloom::UsernameBloom};
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use axum_limit::MemoryBackend;
 use rand_core::OsRng;
@@ -31,6 +31,7 @@ pub struct AppState {
     pub rate_limits: MemoryBackend,
     pub dummy_hash: String,
     pub oauth: OAuthClients,
+    pub username_bloom: Arc<UsernameBloom>,
     pub mailer: Mailer,
     pub http_client: reqwest::Client,
     pub online_users: Arc<Mutex<HashMap<Uuid, usize>>>,
@@ -47,6 +48,7 @@ pub struct AppState {
 
 impl AppState {
     pub async fn new() -> Self {
+        let db = crate::db::connect().await;
         let jwt_secret = std::env::var("JWT_SECRET").expect("JWT_SECRET must be set");
         assert!(
             jwt_secret.len() >= 32,
@@ -62,12 +64,34 @@ impl AppState {
                 .to_string()
         };
 
+        // Bloom filter for the check-username fast path.
+        let username_bloom = Arc::new(UsernameBloom::new());
+        match crate::db::users::all_active_usernames(&db).await {
+            Ok(usernames) => {
+                let count = usernames.len();
+                for u in &usernames {
+                    username_bloom.insert(u);
+                }
+                username_bloom.mark_populated();
+                tracing::info!("username bloom filter populated with {count} entries");
+            }
+            Err(e) => {
+                tracing::error!(
+                    "failed to populate username bloom filter: {e} \
+                    (check-username will fall back to the DB)"
+                );
+                // Filter stays unpopulated — `might_contain` returns true for
+                // everything, so the DB path is used. Correctness preserved.
+            }
+        }
+
         Self {
-            db: crate::db::connect().await,
+            db,
             jwt_secret,
             rate_limits: MemoryBackend::default(),
             dummy_hash,
             oauth: OAuthClients::from_env(),
+            username_bloom,
             mailer: Mailer::from_env(),
             online_users: Arc::new(Mutex::new(HashMap::new())),
             pending_offline: Arc::new(Mutex::new(HashMap::new())),

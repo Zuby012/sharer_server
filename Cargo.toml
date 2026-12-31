@@ -7,6 +7,7 @@ edition = "2024"
 argon2 = { version = "0.5", features = ["password-hash", "rand"] }
 axum = { version = "0.8.9", features = ["macros"] }
 axum-limit = "0.1"
+bloom = "0.3"
 chrono = { version = "0.4.45", features = ["serde"] }
 dotenvy = "0.15.7"
 email_address = "0.2.10"

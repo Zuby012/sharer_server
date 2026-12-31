@@ -116,6 +116,9 @@ pub async fn register_user(
 
     match db::users::create_with_password(&state.db, new_user, &hash).await {
         Ok(user) => {
+            // New username — add it to the bloom filter so subsequent
+            // check-username calls for this name hit the fast path.
+            state.username_bloom.insert(&user.username);
             tracing::info!("new user registered: {}", user.username);
             Ok((StatusCode::CREATED, Json(user)))
         }
@@ -566,8 +569,15 @@ pub async fn check_username(
 
     let available = if username.is_empty() {
         false
+    } else if !state.username_bloom.might_contain(&username) {
+        // Bloom filter says: definitely NOT in the set.
+        // Answer with confidence — no DB query needed.
+        true
     } else {
-        db::users::username_exists(&state.db, &username).await?
+        // Bloom filter says: maybe in the set (or the filter is not yet
+        // populated). Confirm against the DB — this covers both true
+        // positives and the (rare) false positives.
+        !db::users::username_exists(&state.db, &username).await?
     };
 
     Ok(Json(CheckUsernameResponse { available }))

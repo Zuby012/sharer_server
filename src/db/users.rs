@@ -240,6 +240,14 @@ pub async fn find_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, s
     .await
 }
 
+/// All usernames of active (not soft-deleted) users. Used once at
+/// startup to populate the username bloom filter.
+pub async fn all_active_usernames(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar!(r#"SELECT username FROM users WHERE deleted_at IS NULL"#)
+        .fetch_all(pool)
+        .await
+}
+
 pub async fn username_exists(pool: &PgPool, username: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar!(
         r#"SELECT EXISTS(
