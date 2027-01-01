@@ -9,7 +9,54 @@ fn bad(msg: &str) -> ApiError {
     ApiError::BadRequest(msg.to_string())
 }
 
+/// Usernames that users are not allowed to register. These are checked
+/// case-insensitively — the caller must pass an already-lowercased string,
+/// which both `validation::username` and `unique_username` do.
+///
+/// Keep entries lowercase and exact (no pattern matching). If you want to
+/// block variations like `kivo_official`, add them explicitly — a prefix
+/// rule would also block legitimate names like `kivofan123`.
+const RESERVED_USERNAMES: &[&str] = &[
+    // Role-sounding names
+    "admin",
+    "administrator",
+    "moderator",
+    "mod",
+    "creator",
+    "owner",
+    "root",
+    "superuser",
+    "superadmin",
+    "sysadmin",
+    "system",
+    // Support / official-sounding
+    "support",
+    "staff",
+    "official",
+    "help",
+    "helpdesk",
+    "noreply",
+    "no_reply",
+    "info",
+    "contact",
+    // Brand — the app name and common brand variants
+    "kivo",
+    "kivo_official",
+    "kivo_support",
+    "kivo_team",
+    "kivo_admin",
+];
+
+/// True if the username is on the reserved list. The caller must pass a
+/// lowercased string — usernames are always lowercased before this point.
+pub fn is_reserved_username(username: &str) -> bool {
+    RESERVED_USERNAMES.contains(&username)
+}
+
 /// 3-30 characters: ASCII letters, numbers and underscore. Stored lowercase.
+/// Rejects reserved names (admin, moderator, kivo, ...) with the same 400
+/// as an invalid format — the message is deliberately generic so the
+/// frontend does not have to special-case "reserved".
 pub fn username(raw: &str) -> Result<String, ApiError> {
     let value = raw.trim().to_lowercase();
     let valid = (3..=30).contains(&value.len())
@@ -20,6 +67,11 @@ pub fn username(raw: &str) -> Result<String, ApiError> {
             "username must be 3-30 characters and contain only letters, numbers and underscores",
         ));
     }
+
+    if is_reserved_username(&value) {
+        return Err(bad("invalid username"));
+    }
+
     Ok(value)
 }
 
@@ -107,6 +159,57 @@ pub fn nickname(raw: &str) -> Result<String, ApiError> {
     Ok(value)
 }
 
+/// Short bio: free text, max 500 chars, control characters rejected except
+/// newline/tab/carriage-return (multi-line display allowed).
+pub fn bio(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim().to_string();
+    if value.chars().count() > 500 {
+        return Err(bad("bio must be 500 characters or fewer"));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        return Err(bad("bio contains invalid characters"));
+    }
+    Ok(value)
+}
+
+/// Longer about text: max 2000 chars, same character rules as `bio`.
+pub fn about(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim().to_string();
+    if value.chars().count() > 2000 {
+        return Err(bad("about must be 2000 characters or fewer"));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        return Err(bad("about contains invalid characters"));
+    }
+    Ok(value)
+}
+
+/// Profile image URL: must start with http:// or https://, no whitespace
+/// or control chars inside, max 500 chars. Empty is allowed and means
+/// "clear" (handled by the caller).
+pub fn image(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim().to_string();
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    if value.len() > 500 {
+        return Err(bad("image URL must be 500 characters or fewer"));
+    }
+    if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(bad("image URL contains invalid characters"));
+    }
+    if !value.starts_with("http://") && !value.starts_with("https://") {
+        return Err(bad("image must start with http:// or https://"));
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +245,23 @@ mod tests {
         assert!(name("J0hn", "first name").is_err()); // digit
         assert!(name("-John", "first name").is_err()); // must start with a letter
         assert!(name("Mary Jane", "first name").is_err()); // space not allowed
+    }
+
+    #[test]
+    fn reserved_usernames_rejected() {
+        for name in [
+            "admin",
+            "Admin",
+            "ADMIN",
+            "moderator",
+            "creator",
+            "kivo",
+            "support",
+        ] {
+            assert!(username(name).is_err(), "{name} should be rejected");
+        }
+        // Sanity: a name that merely contains a reserved word is fine.
+        assert!(username("kivofan").is_ok());
+        assert!(username("admin007").is_ok());
     }
 }

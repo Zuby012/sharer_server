@@ -16,12 +16,15 @@ pub struct User {
     pub phone_verified: bool,
     pub date_of_birth: Option<NaiveDate>,
     pub image: Option<String>,
+    pub bio: Option<String>,   // ← new
+    pub about: Option<String>, // ← new
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
     pub banned_at: Option<DateTime<Utc>>,
     pub banned_until: Option<DateTime<Utc>>,
     pub ban_reason: Option<String>,
+    pub profile_edited_at: Option<DateTime<Utc>>, // ← new
 }
 impl User {
     pub fn is_banned(&self) -> bool {
@@ -82,8 +85,10 @@ pub async fn create_with_password(
         r#"INSERT INTO users (username, nickname, first_name, last_name, email, phone, date_of_birth)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id, username, nickname, first_name, last_name, email, phone,
-                     email_verified, phone_verified, date_of_birth, image,
-                     created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason"#,
+          email_verified, phone_verified, date_of_birth, image,
+          bio, about,
+          created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason,
+          profile_edited_at"#,
         new.username,
         new.nickname,
         new.first_name,
@@ -159,8 +164,8 @@ pub async fn find_by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>, sqlx::E
     sqlx::query_as!(
         User,
         r#"SELECT id, username, nickname, first_name, last_name, email, phone,
-                  email_verified, phone_verified, date_of_birth, image,
-                  created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason
+                  email_verified, phone_verified, date_of_birth, image, bio, about,
+                  created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason, profile_edited_at
            FROM users
            WHERE id = $1 AND deleted_at IS NULL"#,
         id
@@ -230,10 +235,11 @@ pub async fn find_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, s
     sqlx::query_as!(
         User,
         r#"SELECT id, username, nickname, first_name, last_name, email, phone,
-                  email_verified, phone_verified, date_of_birth, image,
-                  created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason
-           FROM users
-           WHERE email = $1 AND deleted_at IS NULL"#,
+       email_verified, phone_verified, date_of_birth, image,
+       bio, about,
+       created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason,
+       profile_edited_at
+FROM users WHERE email = $1 AND deleted_at IS NULL"#,
         email,
     )
     .fetch_optional(pool)
@@ -285,8 +291,9 @@ pub async fn create_with_oauth(
                (username, nickname, first_name, last_name, email, email_verified, image)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id, username, nickname, first_name, last_name, email, phone,
-                     email_verified, phone_verified, date_of_birth, image,
-                     created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason"#,
+                     email_verified, phone_verified, date_of_birth, image, bio, about,
+                     created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason,
+                     profile_edited_at"#,
         new.username,
         new.nickname,
         new.first_name,
@@ -310,4 +317,95 @@ pub async fn create_with_oauth(
 
     tx.commit().await?;
     Ok(user)
+}
+
+/// Applies a profile edit. Each `Option<&str>` parameter follows the
+/// same convention:
+///   - `None`      → field unchanged
+///   - `Some("")`  → clear to NULL (only valid for nullable fields)
+///   - `Some(v)`   → set to `v`
+///
+/// `date_of_birth` uses a boolean + value pair because it is not a
+/// string column — `dob_provided = true, dob = None` clears it;
+/// `dob_provided = true, dob = Some(d)` sets it;
+/// `dob_provided = false` leaves it unchanged.
+///
+/// `username` is non-nullable — pass `None` to leave it unchanged, or a
+/// validated lowercase string to change it.
+///
+/// Sets `profile_edited_at = now()` unconditionally — the caller is
+/// expected to have verified the request would change something and
+/// that the user is past any cooldown.
+pub async fn update_profile(
+    pool: &PgPool,
+    user_id: Uuid,
+    nickname: Option<&str>,
+    first_name: Option<&str>,
+    last_name: Option<&str>,
+    bio: Option<&str>,
+    about: Option<&str>,
+    image: Option<&str>,
+    dob_provided: bool,
+    dob: Option<NaiveDate>,
+    username: Option<&str>,
+) -> Result<User, sqlx::Error> {
+    sqlx::query_as!(
+        User,
+        r#"UPDATE users SET
+            nickname = CASE
+                WHEN $2::text IS NULL THEN nickname
+                WHEN $2::text = '' THEN NULL
+                ELSE $2::text
+            END,
+            first_name = CASE
+                WHEN $3::text IS NULL THEN first_name
+                WHEN $3::text = '' THEN NULL
+                ELSE $3::text
+            END,
+            last_name = CASE
+                WHEN $4::text IS NULL THEN last_name
+                WHEN $4::text = '' THEN NULL
+                ELSE $4::text
+            END,
+            bio = CASE
+                WHEN $5::text IS NULL THEN bio
+                WHEN $5::text = '' THEN NULL
+                ELSE $5::text
+            END,
+            about = CASE
+                WHEN $6::text IS NULL THEN about
+                WHEN $6::text = '' THEN NULL
+                ELSE $6::text
+            END,
+            image = CASE
+                WHEN $7::text IS NULL THEN image
+                WHEN $7::text = '' THEN NULL
+                ELSE $7::text
+            END,
+            date_of_birth = CASE
+                WHEN $8 THEN $9
+                ELSE date_of_birth
+            END,
+            username = COALESCE($10::text, username),
+            profile_edited_at = now(),
+            updated_at = now()
+        WHERE id = $1
+        RETURNING id, username, nickname, first_name, last_name, email, phone,
+                  email_verified, phone_verified, date_of_birth, image,
+                  bio, about,
+                  created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason,
+                  profile_edited_at"#,
+        user_id,
+        nickname,
+        first_name,
+        last_name,
+        bio,
+        about,
+        image,
+        dob_provided,
+        dob,
+        username,
+    )
+    .fetch_one(pool)
+    .await
 }

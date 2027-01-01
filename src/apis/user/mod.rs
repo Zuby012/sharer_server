@@ -8,7 +8,7 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/me", get(handlers::get_me))
+        .route("/me", get(handlers::get_me).patch(handlers::patch_me))
         .route("/me/public-key", put(handlers::set_public_key))
         .route("/search/users", get(handlers::search_users))
         .route("/{id}", get(handlers::get_user_profile))

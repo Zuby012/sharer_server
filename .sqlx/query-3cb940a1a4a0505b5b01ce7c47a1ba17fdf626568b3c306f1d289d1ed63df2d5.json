@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users (username, nickname, first_name, last_name, email, phone, date_of_birth)\n           VALUES ($1, $2, $3, $4, $5, $6, $7)\n           RETURNING id, username, nickname, first_name, last_name, email, phone,\n                     email_verified, phone_verified, date_of_birth, image,\n                     created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason",
+  "query": "INSERT INTO users (username, nickname, first_name, last_name, email, phone, date_of_birth)\n           VALUES ($1, $2, $3, $4, $5, $6, $7)\n           RETURNING id, username, nickname, first_name, last_name, email, phone,\n          email_verified, phone_verified, date_of_birth, image,\n          bio, about,\n          created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason,\n          profile_edited_at",
   "describe": {
     "columns": [
       {
@@ -126,6 +126,28 @@
       },
       {
         "ordinal": 11,
+        "name": "bio",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "bio"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "about",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "about"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -136,7 +158,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -147,7 +169,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "deleted_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -158,7 +180,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
         "name": "banned_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -169,7 +191,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 17,
         "name": "banned_until",
         "type_info": "Timestamptz",
         "origin": {
@@ -180,13 +202,24 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 18,
         "name": "ban_reason",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
             "name": "ban_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "profile_edited_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "profile_edited_at"
           }
         }
       }
@@ -214,13 +247,16 @@
       false,
       true,
       true,
+      true,
+      true,
       false,
       false,
+      true,
       true,
       true,
       true,
       true
     ]
   },
-  "hash": "1dd80e904cf5198326681c33b44b1cb82b93ff7b98193a381a84b6e5652866bf"
+  "hash": "3cb940a1a4a0505b5b01ce7c47a1ba17fdf626568b3c306f1d289d1ed63df2d5"
 }

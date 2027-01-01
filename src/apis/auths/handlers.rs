@@ -567,7 +567,7 @@ pub async fn check_username(
 ) -> Result<Json<CheckUsernameResponse>, ApiError> {
     let username = params.username.trim().to_lowercase();
 
-    let available = if username.is_empty() {
+    let available = if username.is_empty() || validation::is_reserved_username(&username) {
         false
     } else if !state.username_bloom.might_contain(&username) {
         // Bloom filter says: definitely NOT in the set.
