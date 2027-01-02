@@ -68,20 +68,38 @@ impl AppState {
         let username_bloom = Arc::new(UsernameBloom::new());
         match crate::db::users::all_active_usernames(&db).await {
             Ok(usernames) => {
-                let count = usernames.len();
                 for u in &usernames {
                     username_bloom.insert(u);
                 }
-                username_bloom.mark_populated();
-                tracing::info!("username bloom filter populated with {count} entries");
+                // Also populate from history — these usernames are permanently
+                // reserved, so they belong in the "definitely taken" set.
+                match crate::db::users::all_previous_usernames(&db).await {
+                    Ok(prev) => {
+                        for p in &prev {
+                            username_bloom.insert(p);
+                        }
+                        username_bloom.mark_populated();
+                        tracing::info!(
+                            "username bloom populated: {} current + {} historical entries",
+                            usernames.len(),
+                            prev.len()
+                        );
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            "failed to load previous usernames into bloom filter: {e} \
+                            (history reclaim will still work, just slower — DB query per check)"
+                        );
+                        // Leave filter unpopulated so check-username always
+                        // falls through to the DB — safe.
+                    }
+                }
             }
             Err(e) => {
                 tracing::error!(
                     "failed to populate username bloom filter: {e} \
                     (check-username will fall back to the DB)"
                 );
-                // Filter stays unpopulated — `might_contain` returns true for
-                // everything, so the DB path is used. Correctness preserved.
             }
         }
 

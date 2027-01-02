@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE users SET\n            nickname = CASE\n                WHEN $2::text IS NULL THEN nickname\n                WHEN $2::text = '' THEN NULL\n                ELSE $2::text\n            END,\n            first_name = CASE\n                WHEN $3::text IS NULL THEN first_name\n                WHEN $3::text = '' THEN NULL\n                ELSE $3::text\n            END,\n            last_name = CASE\n                WHEN $4::text IS NULL THEN last_name\n                WHEN $4::text = '' THEN NULL\n                ELSE $4::text\n            END,\n            bio = CASE\n                WHEN $5::text IS NULL THEN bio\n                WHEN $5::text = '' THEN NULL\n                ELSE $5::text\n            END,\n            about = CASE\n                WHEN $6::text IS NULL THEN about\n                WHEN $6::text = '' THEN NULL\n                ELSE $6::text\n            END,\n            image = CASE\n                WHEN $7::text IS NULL THEN image\n                WHEN $7::text = '' THEN NULL\n                ELSE $7::text\n            END,\n            date_of_birth = CASE\n                WHEN $8 THEN $9\n                ELSE date_of_birth\n            END,\n            username = COALESCE($10::text, username),\n            profile_edited_at = now(),\n            updated_at = now()\n        WHERE id = $1\n        RETURNING id, username, nickname, first_name, last_name, email, phone,\n                  email_verified, phone_verified, date_of_birth, image,\n                  bio, about,\n                  created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason,\n                  profile_edited_at",
+  "query": "UPDATE users SET\n            username = $2,\n            nickname = $3,\n            first_name = $4,\n            last_name = $5,\n            date_of_birth = $6,\n            bio = $7,\n            about = $8,\n            image = $9,\n            profile_edited_at = now(),\n            updated_at = now()\n        WHERE id = $1\n        RETURNING id, username, nickname, first_name, last_name, email, phone,\n                  email_verified, phone_verified, date_of_birth, image,\n                  bio, about,\n                  created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason,\n                  profile_edited_at",
   "describe": {
     "columns": [
       {
@@ -231,10 +231,9 @@
         "Text",
         "Text",
         "Text",
-        "Text",
-        "Text",
-        "Bool",
         "Date",
+        "Text",
+        "Text",
         "Text"
       ]
     },
@@ -261,5 +260,5 @@
       true
     ]
   },
-  "hash": "924d82a702512c1a0b3ace3b004e7236e7f31ded018b8e4bd825d37f054e4692"
+  "hash": "efad922281b1223192715902a38aaa8d554151d33f995d920fb55e013c2bbef0"
 }

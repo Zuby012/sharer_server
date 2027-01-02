@@ -1,7 +1,7 @@
 use crate::{
     cookies, db,
     error::ApiError,
-    extractors::{AppJson, AppQuery},
+    extractors::{AppJson, AppQuery, OptionalAuth},
     rate_limit::{
         CheckUsernameLimit, LoginLimit, LogoutLimit, OptionalClientIp, RefreshLimit, RegisterLimit,
     },
@@ -89,6 +89,13 @@ pub async fn register_user(
                 "date of birth cannot be in the future".to_string(),
             ));
         }
+    }
+
+    // Username must not be in any active user's current or history.
+    // The DB unique constraint only covers current usernames — history
+    // reservation has to be checked here explicitly.
+    if !db::users::username_available(&state.db, &username, uuid::Uuid::nil()).await? {
+        return Err(ApiError::Conflict("username already taken".to_string()));
     }
 
     // ---- hash the password (CPU heavy, so off the async threads) ----
@@ -562,7 +569,7 @@ pub struct CheckUsernameResponse {
 /// the frontend treats both as "cannot use this".
 pub async fn check_username(
     State(state): State<AppState>,
-    _limit: CheckUsernameLimit,
+    OptionalAuth(maybe_auth): OptionalAuth,
     AppQuery(params): AppQuery<CheckUsernameQuery>,
 ) -> Result<Json<CheckUsernameResponse>, ApiError> {
     let username = params.username.trim().to_lowercase();
@@ -570,14 +577,14 @@ pub async fn check_username(
     let available = if username.is_empty() || validation::is_reserved_username(&username) {
         false
     } else if !state.username_bloom.might_contain(&username) {
-        // Bloom filter says: definitely NOT in the set.
-        // Answer with confidence — no DB query needed.
+        // Fast path: not in bloom → not current, not history → available
+        // to anyone.
         true
     } else {
-        // Bloom filter says: maybe in the set (or the filter is not yet
-        // populated). Confirm against the DB — this covers both true
-        // positives and the (rare) false positives.
-        !db::users::username_exists(&state.db, &username).await?
+        // Bloom says maybe. Full DB check with ownership exception for
+        // logged-in callers.
+        let for_user = maybe_auth.map(|a| a.user_id).unwrap_or(uuid::Uuid::nil());
+        db::users::username_available(&state.db, &username, for_user).await?
     };
 
     Ok(Json(CheckUsernameResponse { available }))

@@ -32,6 +32,21 @@ impl User {
     }
 }
 
+/// Final profile values to write. `Option<&str>` / `Option<NaiveDate>` —
+/// `None` means "leave unchanged" for nullable fields, or "no change" for
+/// non-nullable ones. The handler computes these by merging the PATCH body
+/// with the current user.
+pub struct ProfileUpdate<'a> {
+    pub username: &'a str,
+    pub nickname: Option<&'a str>,
+    pub first_name: Option<&'a str>,
+    pub last_name: Option<&'a str>,
+    pub date_of_birth: Option<NaiveDate>,
+    pub bio: Option<&'a str>,
+    pub about: Option<&'a str>,
+    pub image: Option<&'a str>,
+}
+
 /// The data needed to create a user (already cleaned and validated).
 pub struct NewUser<'a> {
     pub username: &'a str,
@@ -319,74 +334,31 @@ pub async fn create_with_oauth(
     Ok(user)
 }
 
-/// Applies a profile edit. Each `Option<&str>` parameter follows the
-/// same convention:
-///   - `None`      → field unchanged
-///   - `Some("")`  → clear to NULL (only valid for nullable fields)
-///   - `Some(v)`   → set to `v`
+/// Applies the update AND appends a history row — in one transaction, so
+/// a history row exists if and only if the update committed.
 ///
-/// `date_of_birth` uses a boolean + value pair because it is not a
-/// string column — `dob_provided = true, dob = None` clears it;
-/// `dob_provided = true, dob = Some(d)` sets it;
-/// `dob_provided = false` leaves it unchanged.
-///
-/// `username` is non-nullable — pass `None` to leave it unchanged, or a
-/// validated lowercase string to change it.
-///
-/// Sets `profile_edited_at = now()` unconditionally — the caller is
-/// expected to have verified the request would change something and
-/// that the user is past any cooldown.
-pub async fn update_profile(
+/// `old` is the current `User` (loaded by the handler before calling).
+/// Only the tracked fields are written to `user_profile_history`;
+/// `image` is updated on `users` but excluded from history.
+pub async fn update_profile_with_history(
     pool: &PgPool,
     user_id: Uuid,
-    nickname: Option<&str>,
-    first_name: Option<&str>,
-    last_name: Option<&str>,
-    bio: Option<&str>,
-    about: Option<&str>,
-    image: Option<&str>,
-    dob_provided: bool,
-    dob: Option<NaiveDate>,
-    username: Option<&str>,
+    old: &User,
+    new: ProfileUpdate<'_>,
 ) -> Result<User, sqlx::Error> {
-    sqlx::query_as!(
+    let mut tx = pool.begin().await?;
+
+    let updated = sqlx::query_as!(
         User,
         r#"UPDATE users SET
-            nickname = CASE
-                WHEN $2::text IS NULL THEN nickname
-                WHEN $2::text = '' THEN NULL
-                ELSE $2::text
-            END,
-            first_name = CASE
-                WHEN $3::text IS NULL THEN first_name
-                WHEN $3::text = '' THEN NULL
-                ELSE $3::text
-            END,
-            last_name = CASE
-                WHEN $4::text IS NULL THEN last_name
-                WHEN $4::text = '' THEN NULL
-                ELSE $4::text
-            END,
-            bio = CASE
-                WHEN $5::text IS NULL THEN bio
-                WHEN $5::text = '' THEN NULL
-                ELSE $5::text
-            END,
-            about = CASE
-                WHEN $6::text IS NULL THEN about
-                WHEN $6::text = '' THEN NULL
-                ELSE $6::text
-            END,
-            image = CASE
-                WHEN $7::text IS NULL THEN image
-                WHEN $7::text = '' THEN NULL
-                ELSE $7::text
-            END,
-            date_of_birth = CASE
-                WHEN $8 THEN $9
-                ELSE date_of_birth
-            END,
-            username = COALESCE($10::text, username),
+            username = $2,
+            nickname = $3,
+            first_name = $4,
+            last_name = $5,
+            date_of_birth = $6,
+            bio = $7,
+            about = $8,
+            image = $9,
             profile_edited_at = now(),
             updated_at = now()
         WHERE id = $1
@@ -396,16 +368,105 @@ pub async fn update_profile(
                   created_at, updated_at, deleted_at, banned_at, banned_until, ban_reason,
                   profile_edited_at"#,
         user_id,
-        nickname,
-        first_name,
-        last_name,
-        bio,
-        about,
-        image,
-        dob_provided,
-        dob,
+        new.username,
+        new.nickname,
+        new.first_name,
+        new.last_name,
+        new.date_of_birth,
+        new.bio,
+        new.about,
+        new.image,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query!(
+        r#"INSERT INTO user_profile_history
+               (user_id, username, previous_username,
+                nickname, previous_nickname,
+                first_name, previous_first_name,
+                last_name, previous_last_name,
+                date_of_birth, previous_date_of_birth,
+                bio, previous_bio,
+                about, previous_about)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"#,
+        user_id,
+        new.username,
+        old.username,
+        new.nickname,
+        old.nickname.as_deref(),
+        new.first_name,
+        old.first_name.as_deref(),
+        new.last_name,
+        old.last_name.as_deref(),
+        new.date_of_birth,
+        old.date_of_birth,
+        new.bio,
+        old.bio.as_deref(),
+        new.about,
+        old.about.as_deref(),
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(updated)
+}
+
+/// Is this username available for `for_user` to use?
+///
+/// Unavailable when:
+///   - another active user currently holds it, OR
+///   - it appears as `previous_username` in another user's history.
+///
+/// `for_user = Uuid::nil()` means "anonymous" — no user matches, so
+/// ANY current owner or history entry counts as taken. Use this for
+/// registration and anonymous check-username.
+///
+/// `for_user = some_uuid` allows that user to reclaim their own
+/// historical usernames (their own history entries are excluded).
+pub async fn username_available(
+    pool: &PgPool,
+    username: &str,
+    for_user: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let current_taken = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM users
+               WHERE username = $1 AND deleted_at IS NULL AND id <> $2
+           ) AS "exists!""#,
         username,
+        for_user,
     )
     .fetch_one(pool)
+    .await?;
+    if current_taken {
+        return Ok(false);
+    }
+
+    let history_taken = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM user_profile_history
+               WHERE previous_username = $1 AND user_id <> $2
+           ) AS "exists!""#,
+        username,
+        for_user,
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(!history_taken)
+}
+
+/// All historical usernames across every user. Used once at startup to
+/// populate the bloom filter — history usernames are permanently reserved,
+/// so they belong in the "definitely taken" set just like current ones.
+pub async fn all_previous_usernames(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT DISTINCT previous_username AS "previous_username!"
+           FROM user_profile_history
+           WHERE previous_username IS NOT NULL"#
+    )
+    .fetch_all(pool)
     .await
 }

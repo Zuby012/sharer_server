@@ -618,20 +618,17 @@ mod handlers {
             candidate.push_str("user");
         }
 
-        // Treat reserved the same as taken — both fall through to the suffix
-        // loop, which produces `admin1a2b`-style variants that are not reserved.
-        if !crate::validation::is_reserved_username(&candidate)
-            && !db::users::username_exists(pool, &candidate).await?
-        {
+        // Reserved usernames (admin, moderator, …) are disallowed as base —
+        // treat them the same as "already taken" and force a suffix.
+        let reserved = crate::validation::is_reserved_username(&candidate);
+        if !reserved && db::users::username_available(pool, &candidate, Uuid::nil()).await? {
             return Ok(candidate);
         }
 
         for _ in 0..5 {
             let suffix = Uuid::new_v4().simple().to_string();
             let candidate = format!("{}{}", &candidate[..candidate.len().min(25)], &suffix[..4]);
-            if !crate::validation::is_reserved_username(&candidate)
-                && !db::users::username_exists(pool, &candidate).await?
-            {
+            if db::users::username_available(pool, &candidate, Uuid::nil()).await? {
                 return Ok(candidate);
             }
         }

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT previous_username AS \"previous_username!\"\n           FROM user_profile_history\n           WHERE previous_username IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "previous_username!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_profile_history",
+            "name": "previous_username"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "4f7c5bc05b9bc223bed9de0a10ef153a6ac7c77e027036c223862dfe3d93cf14"
+}
